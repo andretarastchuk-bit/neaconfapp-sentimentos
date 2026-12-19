@@ -53,6 +53,8 @@ h1 { margin: 0; font: 400 clamp(30px, 5.4vw, 46px)/1.15 var(--serifa); letter-sp
 .alerta { margin: 22px 0 0; padding: 14px 18px; border-radius: 14px; background: var(--superficie);
           border: 1px solid var(--borda); border-left: 3px solid var(--acento); font-size: 15px; color: var(--tinta-2); }
 .alerta strong { color: var(--tinta); }
+.atalhos { margin: 16px 0 0; font-size: 15px; color: var(--tinta-2); }
+.atalhos a { font-weight: 600; }
 
 .filtros { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center;
            margin: 28px 0 0; padding: 12px 0; background: var(--plano); border-bottom: 1px solid var(--linha); }
@@ -62,7 +64,7 @@ h1 { margin: 0; font: 400 clamp(30px, 5.4vw, 46px)/1.15 var(--serifa); letter-sp
 .chip:hover { color: var(--tinta); border-color: var(--tinta-suave); }
 .chip[aria-pressed="true"] { background: var(--tinta); color: var(--plano); border-color: var(--tinta); }
 
-section.bloco { margin-top: 56px; }
+section.bloco { margin-top: 56px; scroll-margin-top: 72px; }
 h2 { margin: 0 0 6px; font: 400 clamp(24px, 3.4vw, 31px)/1.2 var(--serifa); letter-spacing: -.01em; }
 .nota { margin: 0 0 18px; font-size: 14.5px; color: var(--tinta-suave); max-width: 68ch; }
 .painel { padding: 24px; background: var(--superficie); border: 1px solid var(--borda); border-radius: 20px; }
@@ -228,6 +230,7 @@ details.tab summary { cursor: pointer; color: var(--tinta-2); }
     <p class="lede">Fatos relevantes, comunicados e releases entregues à CVM, e as manchetes sobre cada empresa, lidos um a um e desenhados na roda de Plutchik. O que a companhia diz de si e o que se diz dela, na mesma régua.</p>
     <p class="cobertura" id="cobertura"></p>
     <div id="alerta"></div>
+    <p class="atalhos" id="atalhos" hidden></p>
   </header>
 
   <div class="filtros" role="toolbar" aria-label="Filtros">
@@ -390,6 +393,13 @@ function cabecalho() {
   } else if (D.leitor.startsWith("claude:sessao")) {
     $("#alerta").innerHTML = `<p class="alerta"><strong>Leitura feita numa conversa com o Claude, sem chave de API.</strong> As manchetes foram lidas pelo título. Os documentos da CVM foram lidos por um trecho de cada um (título e o parágrafo do anúncio), e alguns números de resultado foram conferidos no texto completo. O leitor não viu preços, mas é um modelo treinado com notícias de 2025: pode saber como a ação reagiu. Trate esta leitura como uma segunda opinião, não como medida cega.</p>`;
   }
+  // as duas seções do preço ficam no fim da página: o topo aponta para elas
+  const atalhos = [
+    D.evento && `<a href="#sec-evento">Notícia boa vira alta?</a>, o estudo de evento`,
+    D.logit && `<a href="#sec-logit">O que o mercado ensinou</a>, o logit que aprende com o preço e onde dá para testar uma manchete`,
+  ].filter(Boolean);
+  $("#atalhos").hidden = !atalhos.length;
+  $("#atalhos").innerHTML = atalhos.length ? `Mais abaixo: ${atalhos.join(" · ")}.` : "";
   $("#rodape").innerHTML = `Quem leu estes documentos foi ${esc(D.leitor)}. Modelos de linguagem erram com a mesma confiança com que acertam: abra o documento antes de citar uma leitura. Emoções na roda de <strong>Robert Plutchik</strong>, oito famílias em três graus. Documentos: CVM, sistema RAD. Manchetes: Google News, só título e veículo.`;
 }
 
