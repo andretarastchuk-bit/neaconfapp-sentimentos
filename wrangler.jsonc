@@ -1,0 +1,10 @@
+// Configuração para a Cloudflare (Workers com arquivos estáticos).
+// O site é só a pasta site/: um index.html com tudo dentro e o _headers.
+// O "name" precisa ser igual ao nome do Worker criado no painel da Cloudflare.
+{
+  "name": "neaconfapp-sentimentos",
+  "compatibility_date": "2025-12-01",
+  "assets": {
+    "directory": "./site"
+  }
+}

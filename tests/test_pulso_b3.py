@@ -1,0 +1,305 @@
+"""Testes das partes determinísticas. Nenhum chama rede nem modelo."""
+
+import json
+import unittest
+
+import random
+from datetime import date, timedelta
+
+import tempfile
+from pathlib import Path
+
+from pulso_b3 import agregacao, banco, coleta_cvm, coleta_noticias, evento, leitor, manual, painel, plutchik
+
+
+class Plutchik(unittest.TestCase):
+    def test_vinte_e_quatro_termos(self):
+        self.assertEqual(len(plutchik.VOCABULARIO), 24)
+        self.assertEqual(len(set(plutchik.VOCABULARIO)), 24)
+
+    def test_localiza_tolera_acento_e_caixa(self):
+        fam, grau = plutchik.localiza("APREENSAO")
+        self.assertEqual((fam["id"], grau), ("medo", 0))
+        self.assertIsNone(plutchik.localiza("saudade"))
+
+    def test_agrupa_fica_com_o_mais_forte(self):
+        g = plutchik.agrupa([{"termo": "apreensão", "intensidade": 0.3}, {"termo": "terror", "intensidade": 0.9},
+                             {"termo": "saudade", "intensidade": 1.0}])
+        self.assertEqual(list(g), ["medo"])
+        self.assertEqual(g["medo"]["termo"], "terror")
+
+    def test_diade_precisa_das_duas_acima_do_meio(self):
+        v = plutchik.vetor(plutchik.agrupa([{"termo": "alegria", "intensidade": 0.6},
+                                            {"termo": "confiança", "intensidade": 0.7}]))
+        self.assertEqual(plutchik.diade(v)["nome"], "amor")
+        v["confianca"] = 0.4
+        self.assertIsNone(plutchik.diade(v))
+
+    def test_humor_ignora_surpresa_e_antecipacao(self):
+        v = {f: 0.0 for f in plutchik.IDS}
+        v.update(surpresa=0.9, antecipacao=0.9)
+        self.assertEqual(plutchik.humor(v), 0.0)
+        v.update(confianca=0.8, medo=0.2)
+        self.assertAlmostEqual(plutchik.humor(v), 0.3)
+
+
+class Validacao(unittest.TestCase):
+    def test_descarta_prende_ordena_corta(self):
+        bruto = {"protocolar": False, "resumo": "x" * 500, "sentimentos": [
+            {"termo": "otimismo", "intensidade": 0.9, "porque": "fora da lista"},
+            {"termo": "Confianca", "intensidade": 1.7, "porque": "acima de 1"},
+            {"termo": "medo", "intensidade": "nada"},
+        ] + [{"termo": t, "intensidade": 0.1 + i / 100} for i, t in enumerate(plutchik.VOCABULARIO[:10])]}
+        v = leitor.valida(bruto)
+        self.assertEqual(len(v["sentimentos"]), 8)
+        self.assertEqual(v["sentimentos"][0], {"termo": "confiança", "intensidade": 1.0, "porque": "acima de 1"})
+        self.assertIn("otimismo", v["descartados"])
+        self.assertIn("medo", v["descartados"])
+        self.assertEqual(len(v["resumo"]), 300)
+
+    def test_protocolar_sai_sem_sentimentos(self):
+        v = leitor.valida({"protocolar": True, "resumo": "", "sentimentos": [{"termo": "medo", "intensidade": 0.5}]})
+        self.assertEqual(v["sentimentos"], [])
+
+    def test_lote_ignora_id_estranho_e_deixa_faltante_pendente(self):
+        docs = [{"id": "a"}, {"id": "b"}]
+        saida = leitor._separa_lote({"leituras": [
+            {"id": "a", "protocolar": False, "resumo": "", "sentimentos": [{"termo": "medo", "intensidade": 0.5}]},
+            {"id": "intruso", "protocolar": True, "resumo": "", "sentimentos": []}]}, docs)
+        self.assertEqual(list(saida), ["a"])
+
+    def test_esquema_so_aceita_o_vocabulario(self):
+        enum = leitor.ESQUEMA_UM["properties"]["sentimentos"]["items"]["properties"]["termo"]["enum"]
+        self.assertEqual(enum, plutchik.VOCABULARIO)
+
+    def test_prompt_lista_todos_os_termos(self):
+        for t in plutchik.VOCABULARIO:
+            self.assertIn(t, leitor.SISTEMA)
+
+
+def doc(i, ticker="VALE3", fonte="cvm", data="2025-03-10", texto="texto"):
+    return {"id": f"d{i}", "ticker": ticker, "fonte": fonte, "categoria": "Fato Relevante" if fonte == "cvm" else "Notícia",
+            "titulo": f"título {i}", "data": data, "url": "https://exemplo", "veiculo": "CVM/RAD", "texto": texto}
+
+
+class BancoEAgregacao(unittest.TestCase):
+    def setUp(self):
+        self.con = banco.abre(":memory:")
+        with self.con:
+            banco.guarda_documento(self.con, doc(1, texto="Vale anuncia recompra de ações"))
+            banco.guarda_documento(self.con, doc(2, data="2025-04-02", texto="Convocação de assembleia"))
+            banco.guarda_documento(self.con, doc(3, fonte="noticia", data="2025-04-20", texto="Vale despenca com risco"))
+            banco.guarda_documento(self.con, {**doc(4), "texto": None, "erro": "falhou"})
+
+    def test_banco_antes_do_modelo(self):
+        self.assertFalse(banco.guarda_documento(self.con, doc(1)))  # repetido não entra
+        self.assertEqual(len(banco.pendentes(self.con, "x")), 3)     # sem texto não vai ao modelo
+        banco.guarda_analise(self.con, "d1", "x", leitor.valida({"protocolar": True, "resumo": "", "sentimentos": []}), {})
+        self.assertEqual(len(banco.pendentes(self.con, "x")), 2)     # lido não paga de novo
+        self.assertEqual(len(banco.pendentes(self.con, "y")), 3)     # outro leitor lê de novo
+
+    def test_leitura_na_conversa_ida_e_volta(self):
+        with tempfile.TemporaryDirectory() as pasta:
+            mapa = Path(pasta) / "lote.json"
+            texto = manual.exporta(self.con, "claude:sessao", mapa, "cvm", 10)
+            self.assertIn("1 [2025-03-10]", texto)
+            r = manual.importa(self.con, mapa, "1 alegria=.45 inventado=.9 | recompra\n2 P\n9 P\nlixo")
+        self.assertEqual(r["gravados"], 2)
+        self.assertEqual(r["linhas_invalidas"], ["9 P"])      # número fora do lote
+        self.assertEqual(r["termos_descartados"], 1)          # fora da lista fechada não entra
+        termos = [s["termo"] for s in self.con.execute("SELECT termo FROM sentimentos WHERE doc_id = 'd1'")]
+        self.assertEqual(termos, ["alegria"])
+        self.assertEqual(len(banco.pendentes(self.con, "claude:sessao")), 1)  # só a manchete
+
+    def test_agregacao_e_painel(self):
+        lx = leitor.LeitorLexico()
+        docs = banco.pendentes(self.con, lx.id)
+        for doc_id, (leitura, bruto) in lx.le(docs, {"VALE3": "Vale"}).items():
+            banco.guarda_analise(self.con, doc_id, lx.id, leitura, bruto)
+        dados = agregacao.monta(self.con, lx.id, [{"ticker": "VALE3", "nome": "Vale"}], "2025")
+        vale = dados["empresas"][0]
+        self.assertEqual(vale["fontes"]["todas"]["n_prot"], 1)       # a convocação
+        self.assertEqual(vale["fontes"]["cvm"]["dominante"], "confianca")
+        self.assertLess(vale["fontes"]["noticia"]["humor"], 0)
+        self.assertEqual(dados["cobertura"]["cvm"]["falhas"], 1)
+        html = painel.gera(dados)
+        embutido = json.loads(html.split('type="application/json">')[1].split("</script>")[0])
+        self.assertEqual(embutido["leitor"], "lexico:v0")
+
+    def test_json_com_fechamento_de_script_nao_quebra_a_pagina(self):
+        html = painel.gera({"x": "</script><b>"})
+        bloco = html.split('type="application/json">')[1].split("</script>")[0]
+        self.assertEqual(json.loads(bloco), {"x": "</script><b>"})
+
+
+class Coleta(unittest.TestCase):
+    def linha(self, **k):
+        base = {"CNPJ_Companhia": "33.592.510/0001-54", "Categoria": "Fato Relevante", "Tipo": "", "Data_Entrega": "2025-05-01",
+                "Protocolo_Entrega": "P1", "Versao": "1", "Assunto": "a", "Link_Download": "u"}
+        return {**base, **k}
+
+    def test_selecao_cvm(self):
+        linhas = [
+            self.linha(),
+            self.linha(Versao="2", Assunto="reapresentado"),
+            self.linha(Protocolo_Entrega="P2", Categoria="Assembleia"),
+            self.linha(Protocolo_Entrega="P3", Categoria="Comunicado ao Mercado", Tipo="Apresentações a analistas/agentes do mercado"),
+            self.linha(Protocolo_Entrega="P4", Categoria="Dados Econômico-Financeiros", Tipo="Press-release"),
+            self.linha(Protocolo_Entrega="P5", Categoria="Dados Econômico-Financeiros", Tipo="Demonstrações Financeiras Anuais Completas"),
+            self.linha(Protocolo_Entrega="P6", Data_Entrega="2024-12-30"),
+            self.linha(Protocolo_Entrega="P7", CNPJ_Companhia="outra"),
+        ]
+        sel = coleta_cvm.selecionados(linhas, {"33.592.510/0001-54": "VALE3"}, "2025-01-01", "2025-12-31")
+        self.assertEqual(sorted(s["Protocolo_Entrega"] for s in sel), ["P1", "P4"])
+        self.assertEqual(next(s for s in sel if s["Protocolo_Entrega"] == "P1")["Assunto"], "reapresentado")
+
+    def test_manchete_precisa_citar_a_empresa(self):
+        vale = {"ticker": "VALE3", "nome": "Vale", "busca": "Vale"}
+        self.assertTrue(coleta_noticias.menciona(vale, "Vale (VALE3) sobe 3%"))
+        self.assertTrue(coleta_noticias.menciona(vale, "VALE3 lidera altas"))
+        self.assertFalse(coleta_noticias.menciona(vale, "Por que vale a pena investir em bancos"))
+
+
+
+def pregoes(inicio, fim):
+    d, out = date.fromisoformat(inicio), []
+    while d <= date.fromisoformat(fim):
+        if d.weekday() < 5:
+            out.append(d.isoformat())
+        d += timedelta(days=1)
+    return out
+
+
+class EstudoDeEvento(unittest.TestCase):
+    """Mercado sintético em que notícia boa rende +2% anormal no dia e ruim, -2%."""
+
+    def setUp(self):
+        rnd = random.Random(7)
+        self.con = banco.abre(":memory:")
+        dias = pregoes("2024-01-01", "2026-02-27")
+        ibov, acao = 100.0, 50.0
+        choques = {}
+        self.bons, self.ruins = dias[300:480:12], dias[306:480:12]   # 2025, longe das bordas
+        for d in self.bons:
+            choques[d] = 0.02
+        for d in self.ruins:
+            choques[d] = -0.02
+        linhas = []
+        for d in dias:
+            rm = rnd.gauss(0.0004, 0.01)
+            ibov *= 1 + rm
+            acao *= 1 + 0.0001 + 1.3 * rm + rnd.gauss(0, 0.004) + choques.get(d, 0)
+            linhas += [("IBOV", d, ibov, ibov), ("VALE3", d, acao, acao)]
+        with self.con:
+            self.con.executemany("INSERT INTO precos VALUES (?, ?, ?, ?)", linhas)
+        for i, d in enumerate(self.bons + self.ruins):
+            bom = d in self.bons
+            # manchete às 13h de Brasília (16h UTC): conta no próprio dia
+            banco.guarda_documento(self.con, {**doc(100 + i, fonte="noticia", data=d,
+                                   texto="Vale anuncia acordo" if bom else "Vale sob investigação"),
+                                   "titulo": "Vale anuncia acordo" if bom else "Vale sob investigação",
+                                   "publicado_em": f"{d}T16:00Z"})
+            termo = "alegria" if bom else "medo"
+            banco.guarda_analise(self.con, f"d{100 + i}", "t",
+                                 leitor.valida({"protocolar": False, "resumo": "",
+                                                "sentimentos": [{"termo": termo, "intensidade": 0.8, "porque": ""}]}), {})
+
+    def test_encontra_o_efeito_no_dia_e_nao_antes(self):
+        r = evento.estuda(self.con, "t", [{"ticker": "VALE3", "nome": "Vale"}])
+        self.assertAlmostEqual(r["variantes"]["noticia"]["empresas"][0]["beta"], 1.3, delta=0.1)
+        j = {x["id"]: x for x in r["variantes"]["noticia"]["janelas"]}
+        self.assertEqual(j["dia"]["bom"]["n"], len(self.bons))
+        self.assertAlmostEqual(j["dia"]["bom"]["m"], 0.02, delta=0.004)
+        self.assertAlmostEqual(j["dia"]["ruim"]["m"], -0.02, delta=0.004)
+        self.assertGreater(j["dia"]["dif"]["t"], 5)
+        self.assertLess(abs(j["antes"]["dif"]["m"]), 0.02)       # nada de efeito antes
+        caminho = r["variantes"]["noticia"]["grupos"]["bom"]["car"]
+        self.assertEqual(len(caminho), 26)
+
+    def test_manchete_noturna_vale_para_o_pregao_seguinte(self):
+        cal = pregoes("2025-03-03", "2025-03-14")
+        noite = {"data": "2025-03-07", "publicado_em": "2025-03-07T21:30Z"}   # sexta, 18h30 em Brasília
+        tarde = {"data": "2025-03-07", "publicado_em": "2025-03-07T18:00Z"}   # sexta, 15h
+        sabado = {"data": "2025-03-08", "publicado_em": None}
+        self.assertEqual(evento.dia_do_evento(noite, cal, 17), "2025-03-10")
+        self.assertEqual(evento.dia_do_evento(tarde, cal, 17), "2025-03-07")
+        self.assertEqual(evento.dia_do_evento(sabado, cal, 17), "2025-03-10")
+
+    def test_reconhece_manchete_que_narra_o_preco(self):
+        narra = ["Ações da Vale disparam 5%", "Ibovespa fecha em alta puxado por bancos", "Petrobras cai após balanço"]
+        nao = ["Vale anuncia acordo de reparação", "Itaú lucra R$ 11 bi no trimestre", "Ambev troca presidente"]
+        for t in narra:
+            self.assertTrue(evento.NARRA_PRECO.search(plutchik.normaliza(t)), t)
+        for t in nao:
+            self.assertFalse(evento.NARRA_PRECO.search(plutchik.normaliza(t)), t)
+
+    def test_painel_leva_o_estudo(self):
+        dados = agregacao.monta(self.con, "t", [{"ticker": "VALE3", "nome": "Vale"}], "2025")
+        dados["evento"] = evento.estuda(self.con, "t", [{"ticker": "VALE3", "nome": "Vale"}])
+        html = painel.gera(dados)
+        self.assertIn('id="sec-evento"', html)
+        embutido = json.loads(html.split('type="application/json">')[1].split("</script>")[0])
+        self.assertIn("noticia_limpa", embutido["evento"]["variantes"])
+
+
+class Aprende(unittest.TestCase):
+    def test_auc_feita_a_mao(self):
+        from pulso_b3 import aprende
+        self.assertEqual(aprende.auc([0, 0, 1, 1], [0.1, 0.2, 0.8, 0.9]), 1.0)
+        self.assertEqual(aprende.auc([1, 1, 0, 0], [0.1, 0.2, 0.8, 0.9]), 0.0)
+        self.assertEqual(aprende.auc([0, 1, 0, 1], [0.5, 0.5, 0.5, 0.5]), 0.5)  # empate é moeda
+
+    def test_titulo_sem_nome_da_empresa_nem_veiculo(self):
+        from pulso_b3 import aprende
+        empresas = [{"ticker": "PETR4", "nome": "Petrobras", "busca": "Petrobras"},
+                    {"ticker": "ITUB4", "nome": "Itaú Unibanco", "busca": "Itaú Unibanco OR Itaú"}]
+        proibidos = aprende.nomes_proibidos(empresas)
+        t = aprende.limpa_titulo("Petrobras e Itaú têm lucro recorde no 3º tri - InfoMoney", "InfoMoney", proibidos)
+        self.assertEqual(t, "tem lucro recorde no tri")
+
+    def test_alvo_e_o_pregao_depois_da_data(self):
+        from pulso_b3 import aprende
+        con = banco.abre(":memory:")
+        dias = pregoes("2023-01-02", "2025-01-31")  # 2023 inteiro: o modelo de mercado de 2024 vem dele
+        with con:
+            for i, d in enumerate(dias):
+                con.execute("INSERT INTO precos VALUES ('IBOV', ?, ?, ?)", (d, 100 + i % 3, 100 + i % 3))
+                con.execute("INSERT INTO precos VALUES ('PETR4', ?, ?, ?)", (d, 10 + (i % 5) * 0.1, 10 + (i % 5) * 0.1))
+            banco.guarda_documento(con, {"id": "n1", "ticker": "PETR4", "fonte": "noticia", "categoria": "Notícia",
+                                         "titulo": "Petrobras anuncia dividendos", "data": "2024-06-07",  # sexta
+                                         "url": "u", "veiculo": "X", "texto": "t"})
+        empresas = [{"ticker": "PETR4", "nome": "Petrobras", "busca": "Petrobras"}]
+        linhas = aprende.manchetes(con, empresas)
+        self.assertEqual([(l["alvo"], l["texto"]) for l in linhas], [("2024-06-10", "anuncia dividendos")])  # segunda
+
+
+class LogitPequeno(unittest.TestCase):
+    def test_tipos_de_noticia_pelo_titulo(self):
+        from pulso_b3 import aprende
+        con = banco.abre(":memory:")
+        with con:
+            banco.guarda_documento(con, doc(1, fonte="noticia"))
+            banco.guarda_analise(con, "d1", "lexico:v0", leitor.valida({"protocolar": True, "resumo": "", "sentimentos": []}), {})
+        linhas = [{"id": "d1", "titulo": "Itaú tem lucro de R$ 10 bi e anuncia JCP"}]
+        x = aprende.variaveis(con, linhas)[0]["x"]
+        self.assertEqual((x["resultado"], x["proventos"], x["governo"]), (1.0, 1.0, 0.0))
+        self.assertEqual(x["alegria"], 0.0)  # protocolar: nenhuma emoção
+        self.assertEqual(aprende.variaveis(con, [{"id": "outro", "titulo": "x"}]), [])  # não lida, fica de fora
+
+
+class Site(unittest.TestCase):
+    def test_pagina_leva_o_logit_e_o_lexico(self):
+        from pulso_b3 import aprende
+        falso = {"alvo": "seguinte", "sem_narrativas": True, "treino": (2021, 2024), "teste": 2025,
+                 "constante": 0.01, "n_treino": 10, "n_teste": 5, "pseudo_r2": 0.001, "auc_teste": 0.5,
+                 "presenca": {v: 0.1 for v in aprende.VARIAVEIS},
+                 "coef": {v: {"b": 0.1, "ep": 0.1, "p": 0.5, "efeito": 1.0, "p_efeito": 0.5} for v in aprende.VARIAVEIS}}
+        d = aprende.para_pagina([falso])
+        self.assertEqual(d["variaveis"], aprende.VARIAVEIS)
+        # todo termo do léxico tem família e grau, senão a conta no navegador quebra
+        self.assertTrue(all(t in d["termos"] for _, t in d["lexico"]))
+        self.assertEqual(set(d["modelos"][0]["coef"]), set(aprende.VARIAVEIS))
+
+
+if __name__ == "__main__":
+    unittest.main()

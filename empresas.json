@@ -1,0 +1,20 @@
+{
+  "_nota": "Escopo: as 10 maiores da B3 por valor de mercado em 2025. A ordem entre a 7a e a 12a posição é apertada e muda com o pregão: confira contra o valor de mercado de 30/12/2025 publicado pela B3 e troque com as reservas se precisar. CNPJs conferidos contra o cadastro de documentos IPE da CVM de 2025.",
+  "empresas": [
+    {"ticker": "PETR4", "nome": "Petrobras", "busca": "Petrobras", "cnpj": "33.000.167/0001-01"},
+    {"ticker": "ITUB4", "nome": "Itaú Unibanco", "busca": "Itaú Unibanco OR Itaú", "cnpj": "60.872.504/0001-23"},
+    {"ticker": "VALE3", "nome": "Vale", "busca": "Vale", "cnpj": "33.592.510/0001-54"},
+    {"ticker": "BPAC11", "nome": "BTG Pactual", "busca": "BTG Pactual", "cnpj": "30.306.294/0001-45"},
+    {"ticker": "ABEV3", "nome": "Ambev", "busca": "Ambev", "cnpj": "07.526.557/0001-00"},
+    {"ticker": "BBDC4", "nome": "Bradesco", "busca": "Bradesco", "cnpj": "60.746.948/0001-12"},
+    {"ticker": "WEGE3", "nome": "WEG", "busca": "WEG", "cnpj": "84.429.695/0001-11"},
+    {"ticker": "ITSA4", "nome": "Itaúsa", "busca": "Itaúsa", "cnpj": "61.532.644/0001-15"},
+    {"ticker": "BBAS3", "nome": "Banco do Brasil", "busca": "Banco do Brasil", "cnpj": "00.000.000/0001-91"},
+    {"ticker": "SANB11", "nome": "Santander Brasil", "busca": "Santander", "cnpj": "90.400.888/0001-42"}
+  ],
+  "reservas": [
+    {"ticker": "AXIA3", "nome": "Axia (ex-Eletrobras)", "busca": "Eletrobras OR Axia Energia", "cnpj": "00.001.180/0001-26"},
+    {"ticker": "SBSP3", "nome": "Sabesp", "busca": "Sabesp", "cnpj": "43.776.517/0001-80"},
+    {"ticker": "EMBJ3", "nome": "Embraer", "busca": "Embraer", "cnpj": "07.689.002/0001-89"}
+  ]
+}
