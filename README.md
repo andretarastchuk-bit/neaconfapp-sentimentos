@@ -139,7 +139,11 @@ O painel é um arquivo HTML só, como no Pulso: dados, estilo e código vão den
 python -m pulso_b3 site --leitor claude:sessao   # grava site/index.html e site/_headers
 ```
 
-A pasta `site/` já está neste repositório. Há dois jeitos de publicar:
+A pasta `site/` já está neste repositório, e o `wrangler.jsonc` na raiz diz à Cloudflare que o site é essa pasta.
+
+**Se você criou um Worker** (o caminho padrão hoje no painel, que roda `npx wrangler deploy`): não precisa mudar nada no painel. O deploy lê o `wrangler.jsonc` e publica a pasta `site/`. O campo `"name"` do arquivo precisa ser igual ao nome do Worker que você criou; se for diferente, troque um dos dois.
+
+**Se preferir um projeto Pages**, há dois jeitos:
 
 1. **Ligado ao GitHub (recomendado).** No painel da Cloudflare: Workers & Pages → Create → Pages → Connect to Git → escolha este repositório. Em *Build settings*, deixe **Framework preset: None**, **Build command** vazio e **Build output directory: `site`**. A cada push na branch escolhida, a Cloudflare publica de novo.
 2. **Subindo a pasta.** Workers & Pages → Create → Pages → Upload assets, e arraste a pasta `site/`. Ou, pelo terminal: `npx wrangler pages deploy site --project-name pulso-b3`.
