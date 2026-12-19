@@ -131,6 +131,21 @@ Para coletar os anos anteriores: `python -m pulso_b3 --ano 2023 coletar --fontes
 
 `python -m pulso_b3 logit` troca as milhares de palavras por onze variáveis: as oito famílias de Plutchik lidas pelo léxico (que lê todos os anos do mesmo jeito e não sabe nada do futuro) e três tipos de notícia achados no título (resultado, proventos, governo). Estima um logit comum em 2021–2024, com erro agrupado por pregão, mostra o efeito marginal de cada variável em pontos percentuais da chance de alta e mede a AUC em 2025. Roda três versões: prever (pregão seguinte, sem manchetes que narram o preço), descrever (pregão da manchete, sem elas) e descrever com todas. O resultado vai também para `dados/aprende/logit_pequeno.json`.
 
+## Publicar no Cloudflare Pages
+
+O painel é um arquivo HTML só, como no Pulso: dados, estilo e código vão dentro dele, e não há servidor. O logit pequeno também roda no navegador, com o mesmo léxico e os mesmos coeficientes do Python, para quem quiser testar uma manchete.
+
+```bash
+python -m pulso_b3 site --leitor claude:sessao   # grava site/index.html e site/_headers
+```
+
+A pasta `site/` já está neste repositório. Há dois jeitos de publicar:
+
+1. **Ligado ao GitHub (recomendado).** No painel da Cloudflare: Workers & Pages → Create → Pages → Connect to Git → escolha este repositório. Em *Build settings*, deixe **Framework preset: None**, **Build command** vazio e **Build output directory: `site`**. A cada push na branch escolhida, a Cloudflare publica de novo.
+2. **Subindo a pasta.** Workers & Pages → Create → Pages → Upload assets, e arraste a pasta `site/`. Ou, pelo terminal: `npx wrangler pages deploy site --project-name pulso-b3`.
+
+O `_headers` liga algumas proteções da Cloudflare (a página não carrega nada de fora nem envia nada para lugar nenhum). Para atualizar o site depois de coletar ou ler mais coisas, rode `site` de novo e faça o commit da pasta.
+
 ## Custo
 
 Cada documento da CVM é uma chamada. As manchetes vão em lotes de 20 por chamada. O prompt de sistema é idêntico em todas as chamadas e fica em cache. O padrão é o Claude Opus 5.5 com esforço `low`, que basta para classificação. `analisar --estimar` mostra a conta antes de gastar.

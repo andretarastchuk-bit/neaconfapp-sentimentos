@@ -388,6 +388,7 @@ def logit_pequeno(con, empresas: list[dict], alvo: str, sem_narrativas: bool,
     return {
         "alvo": alvo, "sem_narrativas": sem_narrativas, "treino": treino, "teste": teste,
         "n_treino": len(tr), "n_teste": len(te), "pseudo_r2": float(modelo.prsquared),
+        "constante": float(modelo.params[0]),
         "presenca": {v: float(np.mean([l["x"][v] > 0 for l in tr])) for v in VARIAVEIS},
         "coef": {v: {"b": float(modelo.params[i + 1]), "ep": float(modelo.bse[i + 1]),
                      "p": float(modelo.pvalues[i + 1]),
@@ -422,3 +423,42 @@ def relatorio_pequeno(resultados: list[dict]) -> str:
                f"{'pseudo R² (treino)':26}" + "".join(f"{r['pseudo_r2']:>20.4f}" for r in resultados),
                f"{'AUC no teste (0,5 = moeda)':26}" + "".join(f"{r['auc_teste']:>20.3f}" for r in resultados)]
     return "\n".join(linhas)
+
+
+def para_pagina(resultados: list[dict]) -> dict:
+    """
+    Tudo o que a página precisa para refazer a conta no navegador: o léxico
+    (as mesmas expressões regulares), os tipos de notícia e os coeficientes.
+    Não há servidor: a nota de uma manchete digitada sai de uma soma e de uma
+    função logística, como no Python.
+    """
+    from .leitor import LEXICO, _INTENSIDADE_GRAU
+    from .plutchik import FAMILIAS
+
+    termos = {}
+    for f in FAMILIAS:
+        for grau, termo in enumerate(f["graus"]):
+            termos[termo] = [f["id"], grau]
+    return {
+        "lexico": [[padrao, termo] for padrao, termo in LEXICO],
+        "termos": termos,
+        "intensidades": list(_INTENSIDADE_GRAU),
+        "tipos": TIPOS,
+        "narra_preco": NARRA_PRECO.pattern,
+        "variaveis": VARIAVEIS,
+        "treino": list(resultados[0]["treino"]),
+        "teste": resultados[0]["teste"],
+        "modelos": [{
+            "alvo": r["alvo"], "limpo": r["sem_narrativas"],
+            "constante": r["constante"], "n_treino": r["n_treino"], "n_teste": r["n_teste"],
+            "pseudo_r2": r["pseudo_r2"], "auc_teste": r["auc_teste"], "presenca": r["presenca"],
+            "coef": {v: {k: c[k] for k in ("b", "efeito", "p_efeito")} for v, c in r["coef"].items()},
+        } for r in resultados],
+    }
+
+
+MODELOS_PADRAO = (("seguinte", True), ("mesmo", True), ("mesmo", False))
+
+
+def todos_pequenos(con, empresas, treino=(2021, 2024), teste=2025) -> list[dict]:
+    return [logit_pequeno(con, empresas, alvo, limpo, treino, teste) for alvo, limpo in MODELOS_PADRAO]

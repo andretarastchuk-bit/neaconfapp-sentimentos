@@ -217,6 +217,24 @@ details.tab summary { cursor: pointer; color: var(--tinta-2); }
   .humor-linha, .humor-eixo { grid-template-columns: 96px 1fr 50px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+/* ---- logit ---- */
+.lg-frase { font: 20px/1.45 var(--serifa); margin: 0 0 8px; max-width: 46ch; }
+.lg-sub { margin: 0 0 18px; color: var(--tinta-2); max-width: 68ch; }
+.lg-teste { margin: 26px 0 0; padding-top: 22px; border-top: 1px solid var(--linha); }
+.lg-teste label { display: block; font-weight: 600; margin-bottom: 4px; }
+.lg-teste .nota { margin-bottom: 10px; }
+.lg-teste input { width: 100%; box-sizing: border-box; font: inherit; padding: 11px 14px; border-radius: 12px;
+                  border: 1px solid var(--borda); background: var(--plano); color: var(--tinta); }
+.lg-teste input:focus { outline: 2px solid var(--acento); outline-offset: 1px; }
+.lg-etiquetas { margin: 14px 0 4px; }
+.lg-etiquetas span { display: inline-block; margin: 0 6px 6px 0; padding: 2px 11px; border-radius: 999px;
+                     background: var(--superficie-2); font-size: 13.5px; color: var(--tinta-2); }
+.lg-chances { display: flex; gap: 12px; flex-wrap: wrap; margin: 10px 0; }
+.lg-chance { background: var(--superficie-2); border-radius: 14px; padding: 12px 16px; flex: 1 1 200px; }
+.lg-chance b { display: block; font: 600 26px/1.2 var(--sans); font-variant-numeric: tabular-nums; color: var(--tinta); }
+.lg-chance span { font-size: 13.5px; color: var(--tinta-suave); }
+.lg-formula { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13.5px; background: var(--superficie-2);
+              padding: 10px 12px; border-radius: 10px; overflow-x: auto; white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -258,6 +276,12 @@ details.tab summary { cursor: pointer; color: var(--tinta-2); }
     <h2 id="h-evento">Notícia boa vira alta?</h2>
     <p class="nota" id="nota-evento"></p>
     <div class="painel" id="evento"></div>
+  </section>
+
+  <section class="bloco" aria-labelledby="h-logit" id="sec-logit" hidden>
+    <h2 id="h-logit">O que o mercado ensinou</h2>
+    <p class="nota" id="nota-logit"></p>
+    <div class="painel" id="logit"></div>
   </section>
 
   <section class="bloco" aria-labelledby="h-vies">
@@ -699,7 +723,95 @@ function evento() {
   svg.querySelector("#ev-alvo").addEventListener("mouseleave", () => { mira.setAttribute("visibility", "hidden"); esconde(); });
 }
 
+// ---- o logit pequeno, refeito no navegador ----
+const LG_NOME = { resultado: "resultado", proventos: "proventos", governo: "governo" };
+const nomeVar = v => POR_ID[v] ? POR_ID[v].nome : "notícia de " + LG_NOME[v];
+const estrelas = p => p < .01 ? "***" : p < .05 ? "**" : p < .10 ? "*" : "";
+const pontos = v => (v > 0 ? "+" : v < 0 ? "−" : "") + num(Math.abs(v), 1);
+const logistica = z => 1 / (1 + Math.exp(-z));
+const normalizaJS = t => String(t || "").trim().toLowerCase().normalize("NFD").replace(/\p{Mn}/gu, "");
+const LG = D.logit ? {
+  lexico: D.logit.lexico.map(([p, t]) => [new RegExp(p, "g"), t]),
+  tipos: Object.entries(D.logit.tipos).map(([v, p]) => [v, new RegExp(p)]),
+  narra: new RegExp(D.logit.narra_preco),
+} : null;
+
+// as mesmas contas de leitor.LeitorLexico e aprende.variaveis
+function variaveisJS(titulo) {
+  const t = normalizaJS(titulo), x = {}, achados = [];
+  D.logit.variaveis.forEach(v => { x[v] = 0; });
+  const contagem = {};
+  LG.lexico.forEach(([rx, termo]) => { const n = (t.match(rx) || []).length; if (n) contagem[termo] = (contagem[termo] || 0) + n; });
+  Object.entries(contagem).forEach(([termo, n]) => {
+    const [fam, grau] = D.logit.termos[termo];
+    const i = Math.round(Math.min(1, D.logit.intensidades[grau] + 0.03 * (n - 1)) * 100) / 100;
+    if (i > x[fam]) x[fam] = i;
+  });
+  FAM.forEach(f => { if (x[f.id] > 0) achados.push(`${f.nome} ${num(x[f.id])}`); });
+  LG.tipos.forEach(([v, rx]) => { if (rx.test(t)) { x[v] = 1; achados.push("notícia de " + LG_NOME[v]); } });
+  return { x, achados, narra: LG.narra.test(t) };
+}
+const chance = (m, x) => logistica(m.constante + D.logit.variaveis.reduce((s, v) => s + m.coef[v].b * x[v], 0));
+
+function logit() {
+  const L = D.logit, sec = $("#sec-logit");
+  if (!L) { sec.hidden = true; return; }
+  sec.hidden = false;
+  const M = L.modelos;
+  const prever = M.find(m => m.alvo === "seguinte");
+  const descrever = M.find(m => m.alvo === "mesmo" && !m.limpo) || M.find(m => m.alvo === "mesmo");
+  const rotulo = m => `${m.alvo === "seguinte" ? "prever" : "descrever"} (${m.limpo ? "limpo" : "todas"})`;
+  const sig = (m, p) => L.variaveis.filter(v => m.coef[v].p_efeito < p);
+
+  $("#nota-logit").innerHTML = `Aqui ninguém diz ao modelo o que é notícia boa: quem ensina é o preço. Cada manchete vira onze números, as oito emoções lidas pelo léxico (de 0 a 1) e três tipos de notícia achados no título (vale 1 ou 0). Um logit comum aprende, com as manchetes de ${L.treino[0]} a ${L.treino[1]}, quanto cada um muda a chance de a ação subir além do que o Ibovespa explicaria. Depois o modelo é testado uma única vez em ${L.teste}. <b>Prever</b> olha o pregão seguinte à manchete; <b>descrever</b>, o pregão da própria manchete. <b>Limpo</b> tira as manchetes que narram o preço.`;
+
+  const sp = sig(prever, .05), sd = sig(descrever, .05);
+  const frase = sp.length
+    ? `Para prever o pregão seguinte, só ${sp.map(nomeVar).join(", ")} passa${sp.length > 1 ? "m" : ""} do ruído, e no teste de ${L.teste} o modelo acerta ${prever.auc_teste >= .55 ? "um pouco melhor que" : "quase tanto quanto"} uma moeda (AUC ${num(prever.auc_teste, 3)}).`
+    : `Nenhuma das onze variáveis ajuda a prever o pregão seguinte. No teste de ${L.teste}, o modelo acerta tanto quanto uma moeda (AUC ${num(prever.auc_teste, 3)}, e 0,5 é a moeda).`;
+  const sub = sd.length
+    ? `No próprio dia, ${sd.map(v => `${nomeVar(v)} muda a chance de alta em ${pontos(descrever.coef[v].efeito)} pontos quando vai de 0 a 1`).join("; ")}. É a manchete descrevendo o dia, não antecipando${sd.includes("tristeza") ? ": o léxico lê palavras como “cai” e “queda” como tristeza" : ""}. Juntas, as onze variáveis têm pseudo R² de ${num(descrever.pseudo_r2, 4)}, ou seja, quase nada.`
+    : `Nem no próprio dia alguma variável passa do ruído. Juntas, as onze têm pseudo R² de ${num(descrever.pseudo_r2, 4)}, ou seja, quase nada.`;
+
+  const cab = M.map(m => `<th class="num">${rotulo(m)}</th>`).join("");
+  const linhas = L.variaveis.map(v => `<tr><th>${esc(nomeVar(v))}</th><td class="num">${num(M[0].presenca[v] * 100, 1)}%</td>${
+    M.map(m => { const c = m.coef[v], e = estrelas(c.p_efeito); return `<td class="num ${c.p_efeito < .05 ? "sig" : ""}">${pontos(c.efeito)}${e ? " " + e : ""}</td>`; }).join("")}</tr>`).join("");
+  const rodape = [["manchetes no treino", m => m.n_treino.toLocaleString("pt-BR")], ["pseudo R² (treino)", m => num(m.pseudo_r2, 4)],
+    [`AUC no teste de ${L.teste}`, m => num(m.auc_teste, 3)]].map(([n, f]) => `<tr><th>${n}</th><td></td>${M.map(m => `<td class="num">${f(m)}</td>`).join("")}</tr>`).join("");
+  const tabela = `<div class="ev-tabela"><table class="tabela"><caption class="oculto">Efeito de cada variável na chance de alta, em pontos percentuais</caption>
+    <thead><tr><th>Variável</th><th class="num">presente em</th>${cab}</tr></thead><tbody>${linhas}${rodape}</tbody></table></div>
+    <p class="ev-rodape">Efeito marginal médio: quantos pontos percentuais a chance de alta muda quando a variável vai de 0 a 1. Na prática o léxico dá 0,35, 0,60 ou 0,85, então o efeito de uma manchete real é uma fração disso. * p &lt; 0,10 · ** p &lt; 0,05 · *** p &lt; 0,01, com erro padrão agrupado por pregão. Presença medida nas manchetes do treino do modelo de prever. AUC é a chance de uma manchete seguida de alta ter nota maior que uma seguida de queda: 0,5 é moeda.</p>`;
+  const formula = `<details class="tab"><summary>Ver a conta</summary>
+    <p class="nota" style="margin-top:10px">A chance de alta é 1 / (1 + e<sup>−z</sup>), com z = constante + soma de coeficiente × variável. Os coeficientes abaixo estão na escala do logit (log da razão de chances), não em pontos percentuais.</p>
+    <table class="tabela"><thead><tr><th>Termo</th>${cab}</tr></thead><tbody>
+    <tr><th>constante</th>${M.map(m => `<td class="num">${num(m.constante, 3)}</td>`).join("")}</tr>
+    ${L.variaveis.map(v => `<tr><th>${esc(nomeVar(v))}</th>${M.map(m => `<td class="num">${num(m.coef[v].b, 3)}</td>`).join("")}</tr>`).join("")}
+    </tbody></table></details>`;
+  const teste = `<div class="lg-teste"><label for="lg-manchete">Teste uma manchete</label>
+    <p class="nota">A conta roda aqui no navegador, com o mesmo léxico e os mesmos coeficientes da tabela. Nada é enviado para lugar nenhum.</p>
+    <input id="lg-manchete" type="text" autocomplete="off" spellcheck="false" placeholder="Ex.: Petrobras tem prejuízo no trimestre e corta dividendos" value="Petrobras tem prejuízo no trimestre e corta dividendos">
+    <div id="lg-saida" aria-live="polite"></div></div>`;
+
+  $("#logit").innerHTML = `<p class="lg-frase">${frase}</p><p class="lg-sub">${sub}</p>${tabela}${formula}${teste}`;
+
+  const entrada = $("#lg-manchete"), saida = $("#lg-saida");
+  const zero = Object.fromEntries(L.variaveis.map(v => [v, 0]));
+  const roda = () => {
+    const r = variaveisJS(entrada.value);
+    const caixa = (m, nome) => {
+      const c = chance(m, r.x), base = chance(m, zero);
+      return `<div class="lg-chance"><span>${nome}</span><b>${num(c * 100, 1)}%</b><span>de chance de alta · manchete sem nada: ${num(base * 100, 1)}%</span></div>`;
+    };
+    saida.innerHTML = `<p class="lg-etiquetas">${r.achados.length ? r.achados.map(a => `<span>${esc(a)}</span>`).join("") : "<span>o léxico não achou emoção nem tipo de notícia</span>"}</p>
+      <div class="lg-chances">${caixa(prever, "pregão seguinte (prever)")}${caixa(descrever, "pregão da manchete (descrever)")}</div>
+      <p class="ev-rodape">${r.narra ? "Esta manchete narra o preço. O modelo de prever foi treinado sem manchetes assim, então o número dele vale pouco aqui. " : ""}Lembre da tabela: quase nenhum efeito passa do ruído. A página mostra a conta do modelo, não uma previsão em que se possa apostar.</p>`;
+  };
+  entrada.addEventListener("input", roda);
+  roda();
+}
+
 function tudo() { mostrando = 15; filtros(); grade(); humorGrafico(); detalhe(); evento(); vieses(); }
+logit();
 cabecalho(); tudo();
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", tudo);
 let largAnterior = innerWidth, espera;

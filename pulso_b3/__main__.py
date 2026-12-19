@@ -8,6 +8,7 @@ Pulso B3, pela linha de comando.
     python -m pulso_b3 precos                   cotações ajustadas + Ibovespa (Yahoo)
     python -m pulso_b3 evento                   notícia boa vira alta? (estudo de evento, no terminal)
     python -m pulso_b3 painel                   gera painel.html, um arquivo só
+    python -m pulso_b3 site                     o mesmo painel em site/index.html, para o Cloudflare Pages
     python -m pulso_b3 logit                    logit pequeno: 8 emoções + 3 tipos de notícia, com erro padrão
     python -m pulso_b3 aprender                 logit de palavras: treina em 2021-23, valida em 2024, testa em 2025
 """
@@ -162,8 +163,7 @@ def cmd_logit(a, empresas):
     from . import aprende
     con = banco.abre(a.banco)
     treino = tuple(int(x) for x in a.treino.split("-"))
-    res = [aprende.logit_pequeno(con, empresas, alvo, limpo, treino, a.teste)
-           for alvo, limpo in (("seguinte", True), ("mesmo", True), ("mesmo", False))]
+    res = aprende.todos_pequenos(con, empresas, treino, a.teste)
     print(aprende.relatorio_pequeno(res))
     pasta = RAIZ / "dados" / "aprende"
     pasta.mkdir(parents=True, exist_ok=True)
@@ -206,9 +206,33 @@ def cmd_painel(a, empresas):
     leitor_id = _leitor(con, a.leitor)
     dados = agregacao.monta(con, leitor_id, empresas, f"{a.ano}")
     dados["evento"] = _estudo(con, a, empresas, leitor_id)
+    dados["logit"] = _logit_para_pagina(con, a, empresas)
     destino = Path(a.saida)
+    destino.parent.mkdir(parents=True, exist_ok=True)
     destino.write_text(painel.gera(dados), encoding="utf-8")
     print(f"painel de {leitor_id} gravado em {destino}")
+
+
+def _logit_para_pagina(con, a, empresas):
+    """O logit pequeno, se houver anos anteriores lidos pelo léxico; senão o painel segue sem ele."""
+    from . import aprende
+    treino = (a.ano - 4, a.ano - 1)
+    try:
+        return aprende.para_pagina(aprende.todos_pequenos(con, empresas, treino, a.ano))
+    except Exception as erro:  # faltam anos, falta o léxico, falta o statsmodels
+        print(f"painel sem o logit ({type(erro).__name__}: {erro})")
+        return None
+
+
+def cmd_site(a, empresas):
+    """O painel como index.html de uma pasta, pronta para o Cloudflare Pages."""
+    a.saida = str(Path(a.pasta) / "index.html")
+    cmd_painel(a, empresas)
+    (Path(a.pasta) / "_headers").write_text(
+        "/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n"
+        "  Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+        "img-src data:; base-uri 'none'; form-action 'none'\n", encoding="utf-8")
+    print(f"pasta {a.pasta} pronta: suba no Cloudflare Pages (veja o README)")
 
 
 def main(argv=None):
@@ -261,12 +285,17 @@ def main(argv=None):
         x.add_argument("--limiar", type=float, default=0.15, help="saldo de humor do dia para contar como bom ou ruim")
         x.add_argument("--corte", type=int, default=17, help="manchete a partir desta hora (Brasília) vale para o pregão seguinte")
     pa.add_argument("--saida", default="painel.html")
+    si = sub.add_parser("site", help="gera site/index.html para o Cloudflare Pages")
+    si.add_argument("--leitor", help="padrão: o que mais leu")
+    si.add_argument("--limiar", type=float, default=0.15)
+    si.add_argument("--corte", type=int, default=17)
+    si.add_argument("--pasta", default=str(RAIZ / "site"))
 
     a = p.parse_args(argv)
     empresas = carrega_empresas(Path(a.config), a.com_reservas, a.empresas)
     {"empresas": cmd_empresas, "coletar": cmd_coletar, "analisar": cmd_analisar,
      "precos": cmd_precos, "exportar": cmd_exportar, "importar": cmd_importar, "evento": cmd_evento, "painel": cmd_painel,
-     "aprender": cmd_aprender, "logit": cmd_logit}[a.comando](a, empresas)
+     "aprender": cmd_aprender, "logit": cmd_logit, "site": cmd_site}[a.comando](a, empresas)
 
 
 if __name__ == "__main__":

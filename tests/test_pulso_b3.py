@@ -287,5 +287,19 @@ class LogitPequeno(unittest.TestCase):
         self.assertEqual(aprende.variaveis(con, [{"id": "outro", "titulo": "x"}]), [])  # não lida, fica de fora
 
 
+class Site(unittest.TestCase):
+    def test_pagina_leva_o_logit_e_o_lexico(self):
+        from pulso_b3 import aprende
+        falso = {"alvo": "seguinte", "sem_narrativas": True, "treino": (2021, 2024), "teste": 2025,
+                 "constante": 0.01, "n_treino": 10, "n_teste": 5, "pseudo_r2": 0.001, "auc_teste": 0.5,
+                 "presenca": {v: 0.1 for v in aprende.VARIAVEIS},
+                 "coef": {v: {"b": 0.1, "ep": 0.1, "p": 0.5, "efeito": 1.0, "p_efeito": 0.5} for v in aprende.VARIAVEIS}}
+        d = aprende.para_pagina([falso])
+        self.assertEqual(d["variaveis"], aprende.VARIAVEIS)
+        # todo termo do léxico tem família e grau, senão a conta no navegador quebra
+        self.assertTrue(all(t in d["termos"] for _, t in d["lexico"]))
+        self.assertEqual(set(d["modelos"][0]["coef"]), set(aprende.VARIAVEIS))
+
+
 if __name__ == "__main__":
     unittest.main()
