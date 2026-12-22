@@ -24,7 +24,7 @@ O texto dos PDFs da CVM não está nos CSVs, então num banco restaurado o léxi
 
 | Arquivo | O que é |
 |---|---|
-| `resultados/leitura-claude-sessao.csv` | A leitura de Plutchik feita numa conversa com o Claude: 6.317 manchetes e 472 documentos da CVM de 2025, um por linha, com os termos, as intensidades, a hora e o veículo (quando se sabe). É a única cópia dessa leitura fora do banco, e é dela que `restaurar` parte. |
+| `resultados/leitura-claude-sessao.csv` | A leitura de Plutchik feita numa conversa com o Claude: 6.317 manchetes (uma já de 1º de janeiro de 2026, que fica fora do painel) e 472 documentos da CVM de 2025, um por linha, com os termos, as intensidades, a hora e o veículo (quando se sabe). É a única cópia dessa leitura fora do banco, e é dela que `restaurar` parte. |
 | `resultados/painel-claude.html` e `painel-lexico.html` | Os painéis de 2025, um com cada leitor. Abrem direto no navegador. |
 | `resultados/logit_pequeno.json` | O logit de 11 variáveis (8 emoções do léxico e 3 tipos de notícia): efeitos marginais, erros padrão e AUC de 2025. |
 | `resultados/pesos.json` | O logit de palavras treinado em 2021–2024: palavra → peso. |
@@ -173,7 +173,7 @@ O leitor Claude pede o fallback do servidor (`fallbacks: "default"`): se um filt
 - **A lista das dez.** A ordem entre a 7ª e a 12ª posição é apertada. Confira em `empresas.json` contra o valor de mercado da B3 em 30/12/2025 e troque com as reservas se precisar. Itaúsa é holding do Itaú, e as duas juntas dão peso duplo ao mesmo banco.
 - **Eletrobras** aparece na CVM como "AXIA ENERGIA S.A." (mesmo CNPJ).
 - **PDFs:** só as 8 primeiras páginas e até 20 mil caracteres. Releases longos ficam marcados como "leitura parcial". PDFs escaneados como imagem não têm texto e entram como falha.
-- **Teto de 100 manchetes por consulta.** O RSS devolve no máximo 100 itens, e para as empresas mais citadas quase todo mês bate nesse teto. As manchetes de 2021 a 2025 deste repositório são, então, uma amostra escolhida pelo Google, não o total. A coleta avisa quando isso acontece, e `coletar --completo` divide o mês até caber.
+- **Teto de 100 manchetes por consulta.** O RSS devolve no máximo 100 itens, e em 2025 Petrobras, Itaú, Vale e Banco do Brasil bateram nesse teto nos doze meses, e o Bradesco em oito. As manchetes de 2021 a 2025 deste repositório são, então, uma amostra escolhida pelo Google, não o total. A coleta avisa quando isso acontece, e `coletar --completo` divide o mês até caber.
 - **Google News RSS** não é uma API oficial. Pode mudar de formato ou limitar consultas. O filtro de menção descarta manchetes que não citam a empresa ("vale a pena" não é Vale), mas não pega tudo.
 - **Manchete não é matéria.** O tom do título é o que o leitor apressado leva, e pode não ser o tom da reportagem.
 - **O modelo erra** com a mesma confiança com que acerta. O painel liga cada leitura ao documento original e mostra o porquê de cada termo.

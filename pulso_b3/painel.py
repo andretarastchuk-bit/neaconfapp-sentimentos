@@ -406,7 +406,7 @@ function cabecalho() {
   $("#titulo").textContent = `O que as dez maiores da B3 transmitiram em ${D.periodo}`;
   const cv = D.cobertura.cvm, nt = D.cobertura.noticia;
   $("#cobertura").textContent = `${cv.lidos.toLocaleString("pt-BR")} documentos da CVM e ${nt.lidos.toLocaleString("pt-BR")} manchetes lidos por ${D.leitor}` +
-    (cv.falhas ? ` · ${cv.falhas} PDFs não puderam ser lidos` : "");
+    (cv.falhas ? ` · ${cv.falhas === 1 ? "1 PDF não pôde ser lido" : `${cv.falhas} PDFs não puderam ser lidos`}` : "");
   if (D.leitor.startsWith("lexico")) {
     $("#alerta").innerHTML = `<p class="alerta"><strong>Leitura por léxico, não por modelo.</strong> Este painel foi gerado pela linha de base: um dicionário de palavras de mercado que conta ocorrências. Ele é cego a negação, contexto e ironia, e serve para testar o pipeline e para comparar. Rode a análise com o Claude ou a Groq para a leitura de verdade.</p>`;
   } else if (D.leitor.startsWith("claude:sessao")) {
