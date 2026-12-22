@@ -9,16 +9,27 @@ Duas fontes, lidas na mesma régua:
 
 ## O que já está pronto neste repositório
 
-O banco de dados (`dados/`) não vem junto: tem 30 MB, e qualquer um o refaz com `coletar` e `precos`. Do que ficaria preso nele, vem o que não se refaz de graça:
+O banco de dados (`dados/`) não vem junto, porque tem 30 MB, mas dá para refazê-lo em menos de um minuto a partir dos arquivos abaixo, sem coletar nem pagar de novo:
+
+```bash
+python -m pulso_b3 restaurar    # leituras e manchetes de resultados/ de volta ao banco, e o léxico relê tudo
+python -m pulso_b3 precos       # cotações desde 2020
+python -m pulso_b3 evento --leitor claude:sessao
+python -m pulso_b3 logit
+python -m pulso_b3 site --leitor claude:sessao
+```
+
+O texto dos PDFs da CVM não está nos CSVs, então num banco restaurado o léxico só lê as manchetes. Depois de ler mais documentos, `guardar` grava a leitura de volta em `resultados/`.
+
 
 | Arquivo | O que é |
 |---|---|
-| `resultados/leitura-claude-sessao.csv` | A leitura de Plutchik feita numa conversa com o Claude: 6.317 manchetes e 472 documentos da CVM de 2025, um por linha, com os termos e as intensidades. É a única cópia dessa leitura fora do banco. |
+| `resultados/leitura-claude-sessao.csv` | A leitura de Plutchik feita numa conversa com o Claude: 6.317 manchetes e 472 documentos da CVM de 2025, um por linha, com os termos, as intensidades, a hora e o veículo (quando se sabe). É a única cópia dessa leitura fora do banco, e é dela que `restaurar` parte. |
 | `resultados/painel-claude.html` e `painel-lexico.html` | Os painéis de 2025, um com cada leitor. Abrem direto no navegador. |
 | `resultados/logit_pequeno.json` | O logit de 11 variáveis (8 emoções do léxico e 3 tipos de notícia): efeitos marginais, erros padrão e AUC de 2025. |
 | `resultados/pesos.json` | O logit de palavras treinado em 2021–2024: palavra → peso. |
 | `resultados/manchetes.csv` | As 23 mil manchetes de 2021 a 2025, já com o retorno anormal do pregão seguinte, para refazer a análise em R. |
-| `docs/artigo-pulso-b3.md` | Um texto curto que explica o aplicativo e o estudo de evento. Ainda não cobre os dois logits. |
+| `docs/artigo-pulso-b3.md` | Um texto curto que explica o aplicativo, o estudo de evento e os dois logits. |
 
 ## Rodando
 
@@ -75,6 +86,7 @@ Google News ─────┘                     │ não
 | `pulso_b3/coleta_cvm.py` | IPE da CVM → PDF → texto das primeiras 8 páginas |
 | `pulso_b3/coleta_noticias.py` | RSS do Google News, mês a mês, com filtro de menção |
 | `pulso_b3/banco.py` | SQLite: documentos, análises, sentimentos |
+| `pulso_b3/restaura.py` | a leitura do banco para `resultados/` e de volta |
 | `pulso_b3/leitor.py` | prompt, esquema JSON, validação, leitores Claude, Groq e léxico |
 | `pulso_b3/agregacao.py` | médias, díade mais frequente, série mensal, quadro de vieses |
 | `pulso_b3/painel.py` | o HTML, com CSS, JS e dados embutidos |
@@ -107,10 +119,10 @@ Google News ─────┘                     │ não
 `pulso_b3/evento.py`, sem modelo nenhum: dado o mesmo banco, o resultado é sempre o mesmo.
 
 - **Retorno anormal.** Modelo de mercado por ação, estimado em 2024 (antes do período estudado): `r = α + β·r_Ibovespa`. Anormal é o que sobra. Preço ajustado por proventos, senão o dia ex-dividendo vira "queda".
-- **Dia do evento.** Manchete a partir das 17h de Brasília (`--corte`) ou em dia sem pregão conta para o pregão seguinte. A hora vem do RSS (`publicado_em`, em UTC). Documento da CVM só tem data e costuma sair depois do fechamento, por isso a janela principal dele é [0, +1].
+- **Dia do evento.** Manchete a partir das 17h de Brasília (`--corte`) ou em dia sem pregão conta para o pregão seguinte. A hora vem do RSS (`publicado_em`, em UTC), mas é quase sempre um carimbo de madrugada, e não a hora real: na prática a manchete conta para o pregão da própria data, e parte delas pode ter saído depois do fechamento. Documento da CVM só tem data e costuma sair depois do fechamento, por isso a janela principal dele é [0, +1].
 - **Sinal.** Média do saldo de humor por empresa e pregão; ≥ +0,15 é dia bom, ≤ −0,15 é ruim (`--limiar`). Documentos protocolares ficam fora.
 - **Janelas.** [−5, −1] (o teste de honestidade), [0], [0, +1], [0, +5], [0, +20], e a curva acumulada de −5 a +20.
-- **Erro padrão agrupado por data**: dez empresas no mesmo dia de mercado ruim não são dez observações independentes. Janelas longas da mesma empresa se sobrepõem, então os intervalos de uma semana e de um mês são otimistas.
+- **Erro padrão agrupado por data**: dez empresas no mesmo dia de mercado ruim não são dez observações independentes. A diferença entre dias bons e ruins leva em conta que os dois grupos dividem os mesmos pregões. É a fórmula da regressão com erro agrupado, conferida contra o `statsmodels` nos testes. Com menos de 20 dias num dos grupos, a página não fala em significância. Janelas longas da mesma empresa se sobrepõem, então os intervalos de uma semana e de um mês são otimistas.
 - **Três variantes**: todas as manchetes; manchetes que *não* narram o preço (sem "sobe", "cai", "dispara", "Ibovespa", "%"…); documentos da CVM.
 
 A segunda variante existe por causa da causalidade reversa: "Vale dispara 4%" é uma manchete alegre *porque* a ação subiu. Se a diferença entre dias bons e ruins aparece com todas as manchetes e some quando essas saem, a notícia estava descrevendo o preço, não movendo.
@@ -122,7 +134,7 @@ A segunda variante existe por causa da causalidade reversa: "Vale dispara 4%" é
 - **Dois alvos.** O pregão seguinte à data da manchete (prever) e o pregão da própria data (descrever). O Google News quase nunca informa a hora real da manchete, então o pregão seguinte é o único em que a notícia certamente já era pública.
 - **Sem nome de empresa.** Nomes e tickers saem do texto, senão o modelo aprende qual empresa subiu no período, não qual notícia.
 - **Métricas.** AUC (0,5 é moeda), acerto da direção e a diferença de retorno entre o terço de nota alta e o de nota baixa, com erro agrupado por data. Os cortes dos terços vêm da validação.
-- **Comparação.** As leituras de Plutchik (`claude:sessao`, `lexico:v0`) são avaliadas nas mesmas manchetes de 2025, com o mesmo alvo.
+- **Comparação.** As leituras de Plutchik (`claude:sessao`, `lexico:v1`) são avaliadas nas mesmas manchetes de 2025, com o mesmo alvo.
 - **Saídas em `dados/aprende/`.** `pesos*.json` (palavra → peso, que dá para aplicar em qualquer lugar, até numa Cloudflare Worker), `teste*.csv` (as notas de 2025) e `manchetes.csv` (todas as manchetes com alvo, para refazer em R).
 
 Para coletar os anos anteriores: `python -m pulso_b3 --ano 2023 coletar --fontes noticias` e `python -m pulso_b3 precos` (que baixa a série inteira desde 2020).
@@ -148,7 +160,7 @@ A pasta `site/` já está neste repositório, e o `wrangler.jsonc` na raiz diz �
 1. **Ligado ao GitHub (recomendado).** No painel da Cloudflare: Workers & Pages → Create → Pages → Connect to Git → escolha este repositório. Em *Build settings*, deixe **Framework preset: None**, **Build command** vazio e **Build output directory: `site`**. A cada push na branch escolhida, a Cloudflare publica de novo.
 2. **Subindo a pasta.** Workers & Pages → Create → Pages → Upload assets, e arraste a pasta `site/`. Ou, pelo terminal: `npx wrangler pages deploy site --project-name pulso-b3`.
 
-O `_headers` liga algumas proteções da Cloudflare (a página não carrega nada de fora nem envia nada para lugar nenhum). Para atualizar o site depois de coletar ou ler mais coisas, rode `site` de novo e faça o commit da pasta.
+O `_headers` liga algumas proteções da Cloudflare (a página não carrega nada de fora nem envia nada para lugar nenhum). Para atualizar o site depois de coletar ou ler mais coisas, rode `site` de novo e faça o commit da pasta. Se faltar o estudo de evento ou o logit, `site` para e diz o que rodar, em vez de publicar uma página incompleta.
 
 ## Custo
 
@@ -161,6 +173,7 @@ O leitor Claude pede o fallback do servidor (`fallbacks: "default"`): se um filt
 - **A lista das dez.** A ordem entre a 7ª e a 12ª posição é apertada. Confira em `empresas.json` contra o valor de mercado da B3 em 30/12/2025 e troque com as reservas se precisar. Itaúsa é holding do Itaú, e as duas juntas dão peso duplo ao mesmo banco.
 - **Eletrobras** aparece na CVM como "AXIA ENERGIA S.A." (mesmo CNPJ).
 - **PDFs:** só as 8 primeiras páginas e até 20 mil caracteres. Releases longos ficam marcados como "leitura parcial". PDFs escaneados como imagem não têm texto e entram como falha.
+- **Teto de 100 manchetes por consulta.** O RSS devolve no máximo 100 itens, e para as empresas mais citadas quase todo mês bate nesse teto. As manchetes de 2021 a 2025 deste repositório são, então, uma amostra escolhida pelo Google, não o total. A coleta avisa quando isso acontece, e `coletar --completo` divide o mês até caber.
 - **Google News RSS** não é uma API oficial. Pode mudar de formato ou limitar consultas. O filtro de menção descarta manchetes que não citam a empresa ("vale a pena" não é Vale), mas não pega tudo.
 - **Manchete não é matéria.** O tom do título é o que o leitor apressado leva, e pode não ser o tom da reportagem.
 - **O modelo erra** com a mesma confiança com que acerta. O painel liga cada leitura ao documento original e mostra o porquê de cada termo.
