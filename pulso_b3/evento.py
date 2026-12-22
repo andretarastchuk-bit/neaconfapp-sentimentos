@@ -111,8 +111,8 @@ def dia_do_evento(doc, calendario: list[str], corte_hora: int) -> str | None:
     return calendario[i] if i < len(calendario) else None
 
 
-def sinais(con, leitor: str, calendario: list[str], corte_hora: int) -> dict:
-    """{variante: {(ticker, dia): [humores]}}"""
+def sinais(con, leitor: str, calendario: list[str], corte_hora: int, periodo: tuple[str, str]) -> tuple[dict, int]:
+    """{variante: {(ticker, dia): [humores]}} dos eventos do período, e quantas manchetes narram o preço."""
     vetores = defaultdict(lambda: {f: 0.0 for f in IDS})
     for s in con.execute("SELECT doc_id, familia, intensidade FROM sentimentos WHERE leitor = ?", (leitor,)):
         v = vetores[s["doc_id"]]
@@ -124,7 +124,7 @@ def sinais(con, leitor: str, calendario: list[str], corte_hora: int) -> dict:
             """SELECT d.id, d.ticker, d.fonte, d.data, d.publicado_em, d.titulo FROM documentos d
                JOIN analises a ON a.doc_id = d.id AND a.leitor = ? WHERE a.protocolar = 0""", (leitor,)):
         dia = dia_do_evento(d, calendario, corte_hora)
-        if dia is None:
+        if dia is None or not periodo[0] <= dia <= periodo[1]:
             continue
         h = humor(vetores[d["id"]])
         if d["fonte"] == "cvm":
@@ -142,27 +142,43 @@ def sinais(con, leitor: str, calendario: list[str], corte_hora: int) -> dict:
 # estatística
 # --------------------------------------------------------------------------
 
+def _erro_agrupado(somas_por_data) -> float | None:
+    """
+    Erro padrão agrupado: os desvios de um mesmo pregão são somados antes de
+    ir ao quadrado, então o que as empresas têm em comum naquele dia não conta
+    como informação nova. É a fórmula da regressão com erro agrupado, com a
+    correção G/(G-1) para o número de datas.
+    """
+    g = len(somas_por_data)
+    if g < 2:
+        return None
+    return math.sqrt(g / (g - 1) * sum(s * s for s in somas_por_data))
+
+
 def media_agrupada(valores_por_data: dict) -> dict:
     """Média geral e erro padrão com observações agrupadas por data do evento."""
-    todos = [v for vs in valores_por_data.values() for v in vs]
-    n = len(todos)
+    n = sum(len(vs) for vs in valores_por_data.values())
     if n == 0:
         return {"m": None, "ep": None, "t": None, "n": 0, "datas": 0}
-    m = sum(todos) / n
-    medias = [sum(vs) / len(vs) for vs in valores_por_data.values()]
-    g = len(medias)
-    if g < 2:
-        return {"m": m, "ep": None, "t": None, "n": n, "datas": g}
-    mg = sum(medias) / g
-    ep = math.sqrt(sum((x - mg) ** 2 for x in medias) / (g - 1) / g)
-    return {"m": m, "ep": ep, "t": (m / ep) if ep else None, "n": n, "datas": g}
+    m = sum(v for vs in valores_por_data.values() for v in vs) / n
+    ep = _erro_agrupado([sum(v - m for v in vs) / n for vs in valores_por_data.values()])
+    return {"m": m, "ep": ep, "t": (m / ep) if ep else None, "n": n, "datas": len(valores_por_data)}
 
 
 def diferenca(a: dict, b: dict) -> dict:
-    if a["m"] is None or b["m"] is None or not a["ep"] or not b["ep"]:
+    """
+    Média de a menos média de b, a partir dos valores por data. O mesmo pregão
+    pode ter empresa com notícia boa e empresa com notícia ruim: os dois lados
+    andam juntos naquele dia, e somar as variâncias como se fossem
+    independentes erraria o erro padrão.
+    """
+    ma, mb = media_agrupada(a), media_agrupada(b)
+    if ma["m"] is None or mb["m"] is None or not ma["ep"] or not mb["ep"]:
         return {"m": None, "ep": None, "t": None}
-    ep = math.sqrt(a["ep"] ** 2 + b["ep"] ** 2)
-    return {"m": a["m"] - b["m"], "ep": ep, "t": (a["m"] - b["m"]) / ep}
+    ep = _erro_agrupado([sum(v - ma["m"] for v in a.get(d, ())) / ma["n"]
+                         - sum(v - mb["m"] for v in b.get(d, ())) / mb["n"] for d in sorted({*a, *b})])
+    dif = ma["m"] - mb["m"]
+    return {"m": dif, "ep": ep, "t": (dif / ep) if ep else None}
 
 
 def grupo(h: float, limiar: float) -> str:
@@ -191,13 +207,13 @@ def estuda(con, leitor: str, empresas: list[dict], limiar: float = 0.15, corte_h
         ar[t] = {d: (r[d] - mm["alfa"] - mm["beta"] * r_ibov[d]) if r[d] is not None and r_ibov[d] is not None else None
                  for d in r}
 
-    por_variante, excluidas = sinais(con, leitor, calendario, corte_hora)
+    por_variante, excluidas = sinais(con, leitor, calendario, corte_hora, periodo)
     k0, k1 = JANELA
     resultado = {}
     for var, dias in por_variante.items():
         eventos = []
         for (t, dia), hs in dias.items():
-            if t not in ar or not (periodo[0] <= dia <= periodo[1]):
+            if t not in ar:
                 continue
             i = pos[dia]
             if i + k0 < 1 or i + k1 >= len(calendario):
@@ -228,13 +244,12 @@ def estuda(con, leitor: str, empresas: list[dict], limiar: float = 0.15, corte_h
         janelas = []
         for jid, nome, a, b in JANELAS_RESUMO:
             linha = {"id": jid, "nome": nome, "de": a, "ate": b}
+            por_data = {g: defaultdict(list) for g in GRUPOS}
+            for ev in eventos:
+                por_data[ev["g"]][ev["dia"]].append(sum(ev["ar"][a - k0: b - k0 + 1]))
             for g in GRUPOS:
-                por_data = defaultdict(list)
-                for ev in eventos:
-                    if ev["g"] == g:
-                        por_data[ev["dia"]].append(sum(ev["ar"][a - k0: b - k0 + 1]))
-                linha[g] = media_agrupada(por_data)
-            linha["dif"] = diferenca(linha["bom"], linha["ruim"])
+                linha[g] = media_agrupada(por_data[g])
+            linha["dif"] = diferenca(por_data["bom"], por_data["ruim"])
             janelas.append(linha)
 
         por_empresa = []

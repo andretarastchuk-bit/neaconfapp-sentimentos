@@ -1,15 +1,18 @@
 """Testes das partes determinísticas. Nenhum chama rede nem modelo."""
 
+import csv
 import json
-import unittest
-
 import random
-from datetime import date, timedelta
-
+import shutil
+import subprocess
 import tempfile
+import unittest
+import unittest.mock
+from collections import defaultdict
+from datetime import date, timedelta
 from pathlib import Path
 
-from pulso_b3 import agregacao, banco, coleta_cvm, coleta_noticias, evento, leitor, manual, painel, plutchik
+from pulso_b3 import agregacao, banco, coleta_cvm, coleta_noticias, evento, leitor, manual, painel, plutchik, restaura
 
 
 class Plutchik(unittest.TestCase):
@@ -111,6 +114,26 @@ class BancoEAgregacao(unittest.TestCase):
         self.assertEqual(termos, ["alegria"])
         self.assertEqual(len(banco.pendentes(self.con, "claude:sessao")), 1)  # só a manchete
 
+    def test_linha_com_erro_de_digitacao_volta_no_proximo_lote(self):
+        with tempfile.TemporaryDirectory() as pasta:
+            mapa = Path(pasta) / "lote.json"
+            manual.exporta(self.con, "claude:sessao", mapa, "cvm", 10)
+            r = manual.importa(self.con, mapa, "1 alegira=.45\n2 P")
+        self.assertEqual((r["gravados"], r["linhas_invalidas"]), (1, ["1 alegira=.45"]))
+        self.assertIn("d1", [d["id"] for d in banco.pendentes(self.con, "claude:sessao")])
+
+    def test_painel_de_um_ano_nao_mistura_outros(self):
+        """O banco guarda 2021-2024 para o logit; isso não é documento de 2025 por ler."""
+        banco.guarda_documento(self.con, doc(50, fonte="noticia", data="2023-05-02"))
+        banco.guarda_documento(self.con, doc(51, fonte="noticia", data="2023-05-03"))
+        for i in ("d3", "d50"):
+            banco.guarda_analise(self.con, i, "x", leitor.valida(
+                {"protocolar": False, "sentimentos": [{"termo": "medo", "intensidade": 0.5}]}), {})
+        dados = agregacao.monta(self.con, "x", [{"ticker": "VALE3", "nome": "Vale"}], "2025")
+        self.assertEqual(dados["cobertura"]["noticia"], {"total": 1, "falhas": 0, "lidos": 1})
+        self.assertEqual(dados["empresas"][0]["fontes"]["noticia"]["n"], 1)
+        self.assertEqual([m["mes"] for m in dados["empresas"][0]["mensal"]["noticia"]], ["2025-04"])
+
     def test_agregacao_e_painel(self):
         lx = leitor.LeitorLexico()
         docs = banco.pendentes(self.con, lx.id)
@@ -124,7 +147,7 @@ class BancoEAgregacao(unittest.TestCase):
         self.assertEqual(dados["cobertura"]["cvm"]["falhas"], 1)
         html = painel.gera(dados)
         embutido = json.loads(html.split('type="application/json">')[1].split("</script>")[0])
-        self.assertEqual(embutido["leitor"], "lexico:v0")
+        self.assertEqual(embutido["leitor"], leitor.ID_LEXICO)
 
     def test_json_com_fechamento_de_script_nao_quebra_a_pagina(self):
         html = painel.gera({"x": "</script><b>"})
@@ -152,6 +175,16 @@ class Coleta(unittest.TestCase):
         sel = coleta_cvm.selecionados(linhas, {"33.592.510/0001-54": "VALE3"}, "2025-01-01", "2025-12-31")
         self.assertEqual(sorted(s["Protocolo_Entrega"] for s in sel), ["P1", "P4"])
         self.assertEqual(next(s for s in sel if s["Protocolo_Entrega"] == "P1")["Assunto"], "reapresentado")
+
+    def test_mes_cheio_e_dividido_ate_caber(self):
+        """Google falso com 8 manchetes por dia: um mês passa de 100, e nenhuma pode sumir."""
+        def falsa(_, inicio, fim):
+            dias = [inicio + timedelta(days=i) for i in range((fim - inicio).days)]
+            return [{"guid": f"{d}-{n}"} for d in dias for n in range(8)][:coleta_noticias.TETO_RSS]
+
+        with unittest.mock.patch.object(coleta_noticias, "busca", falsa):
+            itens, no_teto = coleta_noticias.busca_tudo({}, *coleta_noticias.limites_do_mes(2025, 12), pausa=0)
+        self.assertEqual((len(itens), no_teto), (31 * 8, False))
 
     def test_manchete_precisa_citar_a_empresa(self):
         vale = {"ticker": "VALE3", "nome": "Vale", "busca": "Vale"}
@@ -242,6 +275,95 @@ class EstudoDeEvento(unittest.TestCase):
         self.assertIn("noticia_limpa", embutido["evento"]["variantes"])
 
 
+class ErroAgrupado(unittest.TestCase):
+    """O erro padrão feito à mão tem que ser o da regressão com erro agrupado por data."""
+
+    def test_bate_com_o_statsmodels(self):
+        try:
+            import numpy as np
+            import statsmodels.api as sm
+        except ImportError:
+            self.skipTest("sem statsmodels")
+        rnd = random.Random(3)
+        a, b, y, x, g = defaultdict(list), defaultdict(list), [], [], []
+        for d in range(60):
+            choque = rnd.gauss(0, 1)  # o que todas as empresas têm em comum no dia
+            for _ in range(rnd.randint(1, 6)):
+                bom = rnd.random() < 0.5
+                v = choque + rnd.gauss(0, 0.5) + (0.3 if bom else 0)
+                (a if bom else b)[d].append(v)
+                y.append(v); x.append(float(bom)); g.append(d)
+        r = sm.OLS(np.array(y), sm.add_constant(np.array(x))).fit()
+        # a correção do statsmodels tem um fator a mais, (n-1)/(n-k), que aqui não usamos
+        n = len(y)
+        ep = r.get_robustcov_results("cluster", groups=np.array(g)).bse[1] / ((n - 1) / (n - 2)) ** 0.5
+        dif = evento.diferenca(a, b)
+        self.assertAlmostEqual(dif["m"], r.params[1])
+        self.assertAlmostEqual(dif["ep"], ep)
+
+    def test_empresas_iguais_no_mesmo_dia_nao_viram_amostra_maior(self):
+        uma = {d: [v] for d, v in enumerate([1.0, 2.0, 4.0])}
+        dez = {d: v * 10 for d, v in uma.items()}
+        self.assertAlmostEqual(evento.media_agrupada(uma)["ep"], evento.media_agrupada(dez)["ep"])
+
+    def test_uma_data_so_nao_tem_erro_padrao(self):
+        self.assertIsNone(evento.media_agrupada({1: [1.0, 2.0]})["ep"])
+        self.assertEqual(evento.diferenca({1: [1.0]}, {2: [3.0], 3: [2.0]})["t"], None)
+
+
+class Lexico(unittest.TestCase):
+    def familias(self, titulo):
+        lx = leitor.LeitorLexico()
+        leitura, _ = lx.le([{"id": "a", "texto": titulo}], {})["a"]
+        return {plutchik.localiza(s["termo"])[0]["id"] for s in leitura["sentimentos"]}
+
+    def test_nome_proprio_nao_vira_emocao(self):
+        for titulo in ("Caixa e Banco do Brasil abrem agências", "Caio assume diretoria", "Ambev lança cerveja caipira",
+                       "Vale: obra em Altamira", "Fundo soberano compra fatia", "Ambev vende no atacado e no atacarejo",
+                       "Ação de solidariedade do Bradesco", "Esperança para os devedores"):
+            self.assertEqual(self.familias(titulo), set(), titulo)
+
+    def test_as_flexoes_continuam_valendo(self):
+        for titulo, familia in [("Lucro caiu", "tristeza"), ("Ações caíram", "tristeza"), ("Vendas em queda", "tristeza"),
+                                ("Ação em alta", "alegria"), ("Papéis avançam", "alegria"), ("Banco sólido", "confianca"),
+                                ("Sindicatos denunciam", "raiva"), ("Banco deverá pagar", "antecipacao"),
+                                ("Resultado esperado", "antecipacao"), ("Papéis desabaram", "tristeza")]:
+            self.assertIn(familia, self.familias(titulo), titulo)
+
+
+class Restaura(unittest.TestCase):
+    def test_banco_refeito_dos_csvs(self):
+        with tempfile.TemporaryDirectory() as pasta:
+            pasta = Path(pasta)
+            with open(pasta / "leitura-claude-sessao.csv", "w", newline="", encoding="utf-8") as f:
+                w = csv.writer(f)
+                w.writerow("doc_id ticker fonte data categoria titulo url protocolar termos resumo".split())
+                w.writerow(["a", "VALE3", "noticia", "2025-01-05", "Notícia", "Vale sob risco", "u", "0", "medo=0.50 tristeza=0.40", "r"])
+                w.writerow(["b", "VALE3", "cvm", "2025-01-06", "Fato Relevante", "Assembleia", "u", "1", "", ""])
+            with open(pasta / "manchetes.csv", "w", newline="", encoding="utf-8") as f:
+                w = csv.writer(f)
+                w.writerow(["ticker", "data", "titulo"])
+                w.writerow(["VALE3", "2025-01-05", "Vale sob risco"])     # já veio com a leitura
+                w.writerow(["VALE3", "2023-01-05", "Vale tem prejuízo"])
+            con = banco.abre(":memory:")
+            r = restaura.restaura(con, pasta, avisa=lambda *_: None)
+            self.assertEqual(r, {"leituras": 2, "manchetes_sem_leitura": 1, "lexico": 2})
+            termos = con.execute("SELECT termo, intensidade FROM sentimentos WHERE doc_id='a' AND leitor='claude:sessao'")
+            self.assertEqual({tuple(x) for x in termos}, {("medo", 0.5), ("tristeza", 0.4)})
+            # ida e volta: guardar o que foi restaurado e restaurar de novo dá a mesma leitura
+            con.execute("UPDATE documentos SET publicado_em = '2025-01-05T21:30+00:00', veiculo = 'X' WHERE id = 'a'")
+            banco.guarda_documento(con, {**doc(9), "texto": None, "erro": "RAD respondeu 403"})
+            restaura.guarda(con, pasta)
+            de_novo = banco.abre(":memory:")
+            restaura.restaura(de_novo, pasta, avisa=lambda *_: None)
+            for sql in ("SELECT id, publicado_em, veiculo, titulo, data, erro FROM documentos ORDER BY id",
+                        "SELECT doc_id, leitor, protocolar, resumo FROM analises ORDER BY 1, 2",
+                        "SELECT doc_id, leitor, termo, intensidade FROM sentimentos ORDER BY 1, 2, 3"):
+                self.assertEqual([tuple(r) for r in con.execute(sql)], [tuple(r) for r in de_novo.execute(sql)])
+            with self.assertRaises(SystemExit):  # nunca por cima de um banco com dados
+                restaura.restaura(con, pasta)
+
+
 class Aprende(unittest.TestCase):
     def test_auc_feita_a_mao(self):
         from pulso_b3 import aprende
@@ -279,7 +401,7 @@ class LogitPequeno(unittest.TestCase):
         con = banco.abre(":memory:")
         with con:
             banco.guarda_documento(con, doc(1, fonte="noticia"))
-            banco.guarda_analise(con, "d1", "lexico:v0", leitor.valida({"protocolar": True, "resumo": "", "sentimentos": []}), {})
+            banco.guarda_analise(con, "d1", leitor.ID_LEXICO, leitor.valida({"protocolar": True, "resumo": "", "sentimentos": []}), {})
         linhas = [{"id": "d1", "titulo": "Itaú tem lucro de R$ 10 bi e anuncia JCP"}]
         x = aprende.variaveis(con, linhas)[0]["x"]
         self.assertEqual((x["resultado"], x["proventos"], x["governo"]), (1.0, 1.0, 0.0))
@@ -299,6 +421,31 @@ class Site(unittest.TestCase):
         # todo termo do léxico tem família e grau, senão a conta no navegador quebra
         self.assertTrue(all(t in d["termos"] for _, t in d["lexico"]))
         self.assertEqual(set(d["modelos"][0]["coef"]), set(aprende.VARIAVEIS))
+
+    @unittest.skipUnless(shutil.which("node"), "sem node")
+    def test_navegador_e_python_leem_a_manchete_igual(self):
+        """O site refaz a conta em JavaScript: as onze variáveis têm que sair iguais às do Python."""
+        from pulso_b3 import aprende
+        titulos = ["Caixa e Petrobras têm prejuízo recorde no 3T25", "Governo pressiona, e ação cai 5%",
+                   "Itaú paga dividendos e JCP; lucro em alta, lucro em alta", "Vale: crise, multa, processo e risco",
+                   "ÊXTASE: ações disparam após recompra", "Nada a declarar", ""]
+        x = []
+        for i, titulo in enumerate(titulos):
+            con = banco.abre(":memory:")
+            banco.guarda_documento(con, {**doc(i, fonte="noticia", texto=titulo), "titulo": titulo})
+            lx = leitor.LeitorLexico()
+            leitura, bruto = lx.le([{"id": f"d{i}", "texto": titulo}], {})[f"d{i}"]
+            banco.guarda_analise(con, f"d{i}", lx.id, leitura, bruto)
+            x.append(aprende.variaveis(con, [{"id": f"d{i}", "titulo": titulo}])[0]["x"])
+        pagina = aprende.para_pagina([{
+            "alvo": "seguinte", "sem_narrativas": True, "treino": (2021, 2024), "teste": 2025, "constante": 0.0,
+            "n_treino": 1, "n_teste": 1, "pseudo_r2": 0.0, "auc_teste": 0.5, "presenca": {}, "coef": {}}])
+        trecho = painel.MODELO.split("// ---- o logit pequeno, refeito no navegador ----")[1].split("function logit() {")[0]
+        js = (f"const D = {{logit: {json.dumps(pagina)}}}, FAM = {json.dumps([{'id': f} for f in plutchik.IDS])}, "
+              f"POR_ID = {{}}, num = v => v;\n{trecho}\n"
+              f"console.log(JSON.stringify({json.dumps(titulos)}.map(t => variaveisJS(t).x)));")
+        saida = subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True, timeout=60)
+        self.assertEqual(json.loads(saida.stdout), x)
 
 
 if __name__ == "__main__":

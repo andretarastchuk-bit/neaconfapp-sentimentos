@@ -21,6 +21,8 @@ MODELO = r"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Pulso B3</title>
+<meta name="description" content="O sentimento das dez maiores empresas da B3 em documentos da CVM e manchetes, na roda de Plutchik, e o que ele tem a ver com o preço das ações.">
+<link rel="icon" href="data:,">
 <style>
 :root {
   color-scheme: light;
@@ -70,6 +72,8 @@ h1 { margin: 0; font: 400 clamp(30px, 5.4vw, 46px)/1.15 var(--serifa); letter-sp
 .alerta { margin: 22px 0 0; padding: 14px 18px; border-radius: 14px; background: var(--superficie);
           border: 1px solid var(--borda); border-left: 3px solid var(--acento); font-size: 15px; color: var(--tinta-2); }
 .alerta strong { color: var(--tinta); }
+.atalhos { margin: 16px 0 0; font-size: 15px; color: var(--tinta-2); }
+.atalhos a { font-weight: 600; }
 
 .filtros { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center;
            margin: 28px 0 0; padding: 12px 0; background: var(--plano); border-bottom: 1px solid var(--linha); }
@@ -79,7 +83,7 @@ h1 { margin: 0; font: 400 clamp(30px, 5.4vw, 46px)/1.15 var(--serifa); letter-sp
 .chip:hover { color: var(--tinta); border-color: var(--tinta-suave); }
 .chip[aria-pressed="true"] { background: var(--tinta); color: var(--plano); border-color: var(--tinta); }
 
-section.bloco { margin-top: 56px; }
+section.bloco { margin-top: 56px; scroll-margin-top: 72px; }
 h2 { margin: 0 0 6px; font: 400 clamp(24px, 3.4vw, 31px)/1.2 var(--serifa); letter-spacing: -.01em; }
 .nota { margin: 0 0 18px; font-size: 14.5px; color: var(--tinta-suave); max-width: 68ch; }
 .painel { padding: 24px; background: var(--superficie); border: 1px solid var(--borda); border-radius: 20px; }
@@ -245,6 +249,7 @@ details.tab summary { cursor: pointer; color: var(--tinta-2); }
     <p class="lede">Fatos relevantes, comunicados e releases entregues à CVM, e as manchetes sobre cada empresa, lidos um a um e desenhados na roda de Plutchik. O que a companhia diz de si e o que se diz dela, na mesma régua.</p>
     <p class="cobertura" id="cobertura"></p>
     <div id="alerta"></div>
+    <p class="atalhos" id="atalhos" hidden></p>
   </header>
 
   <div class="filtros" role="toolbar" aria-label="Filtros">
@@ -401,12 +406,19 @@ function cabecalho() {
   $("#titulo").textContent = `O que as dez maiores da B3 transmitiram em ${D.periodo}`;
   const cv = D.cobertura.cvm, nt = D.cobertura.noticia;
   $("#cobertura").textContent = `${cv.lidos.toLocaleString("pt-BR")} documentos da CVM e ${nt.lidos.toLocaleString("pt-BR")} manchetes lidos por ${D.leitor}` +
-    (cv.falhas ? ` · ${cv.falhas} PDFs não puderam ser lidos` : "");
+    (cv.falhas ? ` · ${cv.falhas === 1 ? "1 PDF não pôde ser lido" : `${cv.falhas} PDFs não puderam ser lidos`}` : "");
   if (D.leitor.startsWith("lexico")) {
     $("#alerta").innerHTML = `<p class="alerta"><strong>Leitura por léxico, não por modelo.</strong> Este painel foi gerado pela linha de base: um dicionário de palavras de mercado que conta ocorrências. Ele é cego a negação, contexto e ironia, e serve para testar o pipeline e para comparar. Rode a análise com o Claude ou a Groq para a leitura de verdade.</p>`;
   } else if (D.leitor.startsWith("claude:sessao")) {
     $("#alerta").innerHTML = `<p class="alerta"><strong>Leitura feita numa conversa com o Claude, sem chave de API.</strong> As manchetes foram lidas pelo título. Os documentos da CVM foram lidos por um trecho de cada um (título e o parágrafo do anúncio), e alguns números de resultado foram conferidos no texto completo. O leitor não viu preços, mas é um modelo treinado com notícias de 2025: pode saber como a ação reagiu. Trate esta leitura como uma segunda opinião, não como medida cega.</p>`;
   }
+  // as duas seções do preço ficam no fim da página: o topo aponta para elas
+  const atalhos = [
+    D.evento && `<a href="#sec-evento">Notícia boa vira alta?</a>, o estudo de evento`,
+    D.logit && `<a href="#sec-logit">O que o mercado ensinou</a>, o logit que aprende com o preço e onde dá para testar uma manchete`,
+  ].filter(Boolean);
+  $("#atalhos").hidden = !atalhos.length;
+  $("#atalhos").innerHTML = atalhos.length ? `Mais abaixo: ${atalhos.join(" · ")}.` : "";
   $("#rodape").innerHTML = `Quem leu estes documentos foi ${esc(D.leitor)}. Modelos de linguagem erram com a mesma confiança com que acertam: abra o documento antes de citar uma leitura. Emoções na roda de <strong>Robert Plutchik</strong>, oito famílias em três graus. Documentos: CVM, sistema RAD. Manchetes: Google News, só título e veículo.`;
 }
 
@@ -656,16 +668,20 @@ function eventoGrafico(V, E, largura) {
   return { svg: `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Retorno anormal acumulado, de ${k0} a +${k1} pregões, por tipo de notícia">${svg}</svg>`, x, W, ml, mr, dias, k0, gs };
 }
 
+const MIN_DIAS = 20;
 function evento() {
   const E = D.evento, sec = $("#sec-evento");
   if (!E) { sec.hidden = true; return; }
   sec.hidden = false;
   const V = E.variantes[estado.variante];
-  $("#nota-evento").innerHTML = `Para cada empresa e pregão, a média do saldo de humor do que saiu sobre ela. Dia com saldo de ${sinal(E.limiar)} ou mais é <b>bom</b>, de ${sinal(-E.limiar)} ou menos é <b>ruim</b>. O que se mede é o retorno <b>anormal</b>: o que a ação rendeu além do que o Ibovespa explicaria naquele dia, por um modelo de mercado estimado em ${E.estimacao[0].slice(0, 4)}. Manchete publicada a partir das ${E.corte_hora}h conta para o pregão seguinte.`;
+  $("#nota-evento").innerHTML = `Para cada empresa e pregão, a média do saldo de humor do que saiu sobre ela. Dia com saldo de ${sinal(E.limiar)} ou mais é <b>bom</b>, de ${sinal(-E.limiar)} ou menos é <b>ruim</b>. O que se mede é o retorno <b>anormal</b>: o que a ação rendeu além do que o Ibovespa explicaria naquele dia, por um modelo de mercado estimado em ${E.estimacao[0].slice(0, 4)}. Manchete publicada a partir das ${E.corte_hora}h conta para o pregão seguinte, mas o Google quase nunca informa a hora real: na prática, vale o pregão da data da manchete, e parte delas pode ter saído depois do fechamento.`;
 
+  // com um punhado de dias num dos lados, um episódio só decide a média e o t engana
+  const menor = Math.min(V.grupos.bom.n, V.grupos.ruim.n), poucos = menor < MIN_DIAS;
+  const passa = st => forte(st) && !poucos;
   const J = Object.fromEntries(V.janelas.map(j => [j.id, j]));
   const principal = estado.variante === "cvm" ? J.d1 : J.dia;
-  const diz = st => forte(st) ? "uma diferença que passa do ruído estatístico" : "dentro do ruído: não dá para separar do acaso";
+  const diz = st => poucos ? `mas são só ${menor} dias de notícia ${V.grupos.ruim.n <= V.grupos.bom.n ? "ruim" : "boa"}, e com tão poucos um único episódio decide a média` : forte(st) ? "uma diferença que passa do ruído estatístico" : "dentro do ruído: não dá para separar do acaso";
   let frase, sub;
   if (!V.grupos.bom.n || !V.grupos.ruim.n) {
     frase = "Poucos dias com notícia boa ou ruim nesta fonte para comparar.";
@@ -673,7 +689,7 @@ function evento() {
   } else {
     frase = `${estado.variante === "cvm" ? "No dia e no seguinte" : "No dia"}, a ação rendeu ${pp(principal.bom.m)} além do esperado depois de notícia boa e ${pp(principal.ruim.m)} depois de notícia ruim: ${pp(principal.dif.m)} de diferença, ${diz(principal.dif)}.`;
     const antes = J.antes.dif, semana = J.semana.dif;
-    const acum = `Em uma semana, a diferença acumulada é de ${pp(semana.m)}, ${forte(semana) ? "acima do ruído" : "dentro do ruído"}; em um mês, ${pp(J.mes.dif.m)}, ${forte(J.mes.dif) ? "acima do ruído" : "dentro do ruído"}.`;
+    const acum = poucos ? `As janelas mais longas sofrem do mesmo problema: leia a tabela como descrição, não como teste.` : `Em uma semana, a diferença acumulada é de ${pp(semana.m)}, ${forte(semana) ? "acima do ruído" : "dentro do ruído"}; em um mês, ${pp(J.mes.dif.m)}, ${forte(J.mes.dif) ? "acima do ruído" : "dentro do ruído"}.`;
     // Indício, não teste: o preço dos dias "bons" já vinha subindo antes da notícia.
     const andava = antes.t != null && antes.t >= 1 && (semana.m ?? 0) > 0;
     sub = acum + " " + (andava
@@ -687,7 +703,7 @@ function evento() {
   const celula = st => st.m == null ? `<td class="num">—</td>` : `<td class="num">${pp(st.m)}</td>`;
   const linhas = V.janelas.map(j => `<tr><th>${esc(j.nome)} <span class="eixo-txt">[${j.de > 0 ? "+" + j.de : j.de}, ${j.ate > 0 ? "+" + j.ate : j.ate}]</span></th>
     ${celula(j.bom)}${celula(j.neutro)}${celula(j.ruim)}
-    <td class="num dif ${forte(j.dif) ? "sig" : ""}">${pp(j.dif.m)}${forte(j.dif) ? " *" : ""}</td>
+    <td class="num dif ${passa(j.dif) ? "sig" : ""}">${pp(j.dif.m)}${passa(j.dif) ? " *" : ""}</td>
     <td class="num">${j.dif.ep == null ? "—" : "± " + num(1.96 * j.dif.ep * 100) + "%"}</td>
     <td class="num">${j.dif.t == null ? "—" : num(j.dif.t)}</td></tr>`).join("");
   const tabela = `<div class="ev-tabela"><table class="tabela"><caption class="oculto">Retorno anormal acumulado médio por janela</caption>
@@ -706,7 +722,7 @@ function evento() {
     <p class="serie-legenda">${G.gs.map(g => `<span><i style="background:${EV_COR[g]}"></i>${EV_NOME[g]}</span>`).join("")}<span><i style="background:var(--tinta-suave);opacity:.3;height:10px"></i>faixa de 95%</span></p>
     <div class="ev-grafico">${G.svg}</div>
     ${tabela}
-    <p class="ev-rodape">Retorno anormal acumulado a partir de cinco pregões antes, em pontos percentuais, médio por grupo. * diferença com |t| ≥ 1,96. Erro padrão agrupado por data, porque dez empresas no mesmo dia de mercado ruim não são dez observações independentes. Janelas de uma semana e um mês se sobrepõem entre eventos da mesma empresa: lá o intervalo é otimista. ${E.manchetes_que_narram_preco.toLocaleString("pt-BR")} manchetes com emoção falam do próprio preço (sobe, cai, Ibovespa, %…) e saem da variante limpa.</p>
+    <p class="ev-rodape">Retorno anormal acumulado a partir de cinco pregões antes, em pontos percentuais, médio por grupo. * diferença com |t| ≥ 1,96${poucos ? ", que aqui não marcamos por haver poucos dias" : ""}. Erro padrão agrupado por data, porque dez empresas no mesmo dia de mercado ruim não são dez observações independentes. Janelas de uma semana e um mês se sobrepõem entre eventos da mesma empresa: lá o intervalo é otimista. ${E.manchetes_que_narram_preco.toLocaleString("pt-BR")} manchetes com emoção falam do próprio preço (sobe, cai, Ibovespa, %…) e saem da variante limpa.</p>
     ${caminho}${porEmpresa}`;
 
   $("#evento").querySelectorAll("[data-var]").forEach(b => b.addEventListener("click", () => { estado.variante = b.dataset.var; evento(); }));

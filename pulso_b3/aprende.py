@@ -46,6 +46,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from .evento import NARRA_PRECO, media_agrupada, diferenca, modelo_mercado, retornos, series
+from .leitor import ID_LEXICO
 from .plutchik import IDS, humor, normaliza
 
 GRADE_C = (0.03, 0.1, 0.3, 1.0, 3.0)
@@ -168,8 +169,7 @@ def carteira(linhas: list[dict], nota: list[float], corte_baixo: float, corte_al
             alto[alvo].append(ar[(t, alvo)] * 100)
         elif m <= corte_baixo:
             baixo[alvo].append(ar[(t, alvo)] * 100)
-    a, b = media_agrupada(alto), media_agrupada(baixo)
-    return {"alto": a, "baixo": b, "dif": diferenca(a, b)}
+    return {"alto": media_agrupada(alto), "baixo": media_agrupada(baixo), "dif": diferenca(alto, baixo)}
 
 
 def tercos(valores: list[float]) -> tuple[float, float]:
@@ -183,7 +183,7 @@ def tercos(valores: list[float]) -> tuple[float, float]:
 
 def treina(empresas: list[dict], con, treino: tuple[int, int], validacao: int, teste: int,
            sem_narrativas: bool = False, alvo: str = "seguinte",
-           leitores=("claude:sessao", "lexico:v0")) -> dict:
+           leitores=("claude:sessao", ID_LEXICO)) -> dict:
     from sklearn.feature_extraction.text import CountVectorizer
     from sklearn.linear_model import LogisticRegression
 
@@ -343,7 +343,7 @@ TIPOS = {
 VARIAVEIS = list(IDS) + list(TIPOS)
 
 
-def variaveis(con, linhas: list[dict], leitor: str = "lexico:v0") -> list[dict]:
+def variaveis(con, linhas: list[dict], leitor: str = ID_LEXICO) -> list[dict]:
     """As onze variáveis de cada manchete. Manchete que o leitor não leu fica de fora."""
     lidos = {r["doc_id"] for r in con.execute("SELECT doc_id FROM analises WHERE leitor = ?", (leitor,))}
     emocao = defaultdict(lambda: {f: 0.0 for f in IDS})

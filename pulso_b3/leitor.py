@@ -322,20 +322,26 @@ def _separa_lote(bruto: dict, docs) -> dict:
 # o pipeline sem chave e como linha de base: onde o léxico e o modelo concordam,
 # a leitura é óbvia; onde discordam, é o modelo que precisa se justificar.
 # É cego a negação e ironia: "lucro não cresce" conta como lucro.
+#
+# Cada raiz curta diz com que terminações vale. A v0 deixava o fim aberto, e
+# "cai" casava com "Caixa", "Caio" e "caipira": perto de um terço da melancolia
+# das manchetes era o nome de um banco. Mudou o léxico, muda a versão no id,
+# para uma leitura nunca se misturar com a outra no banco.
+ID_LEXICO = "lexico:v1"
 LEXICO = [
     (r"\brecorde", "alegria"), (r"\b(dispara|disparam|salta|saltam|explode)", "êxtase"),
-    (r"\b(sobe|sobem|alta|avanca|avancam|ganha|valoriza)", "serenidade"),
-    (r"\b(recompra|solid[ao]|robust[ao])", "confiança"), (r"\b(aprova|aprovou|aprovacao)", "aceitação"),
+    (r"\b(sobe|sobem|altas?|avanca\w*|ganha\w*|valoriza\w*)\b", "serenidade"),
+    (r"\b(recompra\w*|solid[ao]s?|robust[ao]s?)\b", "confiança"), (r"\b(aprova|aprovou|aprovacao)", "aceitação"),
     (r"\b(dividendo|proventos|juros sobre (o )?capital)", "aceitação"), (r"\b(eleva recomendacao|upgrade)", "admiração"),
     (r"\b(risco|incerteza|cautela|pressao|preocupa)", "apreensão"), (r"\b(investigac|multa|processo|rebaix|crise)", "medo"),
     (r"\b(rompimento|colapso|desastre|calote)", "terror"),
     (r"\b(inesperad|surpreend|surpresa)", "surpresa"), (r"\b(revis[aã]o|atualizacao) de projec", "distração"),
-    (r"\b(queda|cai|caem|recua|recuam|perde|perdem|desvaloriza)", "melancolia"), (r"\b(prejuizo|perdas?\b|baixa contabil|impairment)", "tristeza"),
-    (r"\b(despenca|despencam|desaba|desabam|derrete)", "desolação"),
+    (r"\b(quedas?|cai|caem|caiu|cair(am|em|ia)?|caindo|recua\w*|perde\w*|desvaloriza\w*)\b", "melancolia"), (r"\b(prejuizo|perdas?\b|baixa contabil|impairment)", "tristeza"),
+    (r"\b(despenca\w*|desaba(m|r|ram|ndo)?|derrete\w*)\b", "desolação"),
     (r"\b(fraude|corrupc|escandalo)", "repulsa"), (r"\b(irregularidade|ma gestao)", "nojo"),
-    (r"\b(greve|disputa|critica|embate)", "irritação"), (r"\b(acusa|denuncia|ataca)", "raiva"),
-    (r"\b(projec|guidance|plano|investimento|expansao|aquisicao)", "interesse"),
-    (r"\b(expectativa|aguarda|espera|deve)", "antecipação"),
+    (r"\b(greve|disputa|critica|embate)", "irritação"), (r"\b(acusa\w*|denuncia\w*|ataca(m|r|ram|ndo)?)\b", "raiva"),
+    (r"\b(projec(ao|oes)|guidance|planos?|investimentos?|expansao|aquisicao)\b", "interesse"),
+    (r"\b(expectativas?|aguarda\w*|espera(m|r|mos|ndo|vam?|d[ao]s?)?|deve(m|ra|rao|riam?)?)\b", "antecipação"),
 ]
 _LEXICO = [(re.compile(p), t) for p, t in LEXICO]
 _INTENSIDADE_GRAU = (0.35, 0.6, 0.85)
@@ -347,7 +353,7 @@ class LeitorLexico(Leitor):
 
     @property
     def id(self) -> str:
-        return "lexico:v0"
+        return ID_LEXICO
 
     def le(self, docs, nomes):
         saida = {}
@@ -355,7 +361,7 @@ class LeitorLexico(Leitor):
             texto = normaliza(d["texto"])
             contagem: dict = {}
             for padrao, termo in _LEXICO:
-                n = len(padrao.findall(texto))
+                n = sum(1 for _ in padrao.finditer(texto))
                 if n:
                     contagem[termo] = contagem.get(termo, 0) + n
             sentimentos = []

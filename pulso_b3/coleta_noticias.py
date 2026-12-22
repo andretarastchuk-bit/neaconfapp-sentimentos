@@ -7,16 +7,17 @@ Uma manchete basta para dizer o tom com que o mercado falou da empresa naquele
 dia, e é exatamente o que um investidor lê de passagem.
 
 O RSS devolve no máximo 100 itens por consulta, então a busca é feita mês a
-mês: doze consultas por empresa cobrem o ano sem perder a cauda.
+mês. Para empresa muito citada um mês passa de 100, e o que sobra é a escolha
+do Google, não o mês inteiro. A coleta avisa quando bate no teto; com
+dividir=True (`coletar --completo`), parte o período ao meio até caber.
 """
 
 from __future__ import annotations
 
-
 import re
 import time
 import xml.etree.ElementTree as ET
-from datetime import timedelta, timezone
+from datetime import date, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
 import requests
@@ -24,6 +25,7 @@ import requests
 from . import banco
 
 URL = "https://news.google.com/rss/search"
+TETO_RSS = 100
 CABECALHO = {"User-Agent": "pulso-b3/0.1 (analise de sentimento; uso academico)"}
 
 
@@ -31,10 +33,28 @@ def consulta(empresa: dict) -> str:
     return f'({empresa["busca"]}) OR {empresa["ticker"]}'
 
 
-def busca_mes(empresa: dict, ano: int, mes: int) -> list[dict]:
-    # "before:" é exclusivo: termina no primeiro dia do mês seguinte para não perder o último.
-    prox_ano, prox_mes = (ano + 1, 1) if mes == 12 else (ano, mes + 1)
-    q = f"{consulta(empresa)} after:{ano}-{mes:02d}-01 before:{prox_ano}-{prox_mes:02d}-01"
+def limites_do_mes(ano: int, mes: int) -> tuple[date, date]:
+    """Do dia 1 ao dia 1 do mês seguinte: o "before:" do Google é exclusivo."""
+    return date(ano, mes, 1), date(ano + (mes == 12), mes % 12 + 1, 1)
+
+
+def busca_tudo(empresa: dict, inicio: date, fim: date, pausa: float = 2.0) -> tuple[list[dict], bool]:
+    """Parte o período ao meio enquanto a consulta bater no teto. O segundo valor diz se ainda bateu."""
+    itens = busca(empresa, inicio, fim)
+    dias = (fim - inicio).days
+    if len(itens) < TETO_RSS or dias <= 1:
+        return itens, len(itens) >= TETO_RSS
+    meio = inicio + timedelta(days=dias // 2)
+    time.sleep(pausa)
+    a, teto_a = busca_tudo(empresa, inicio, meio, pausa)
+    time.sleep(pausa)
+    b, teto_b = busca_tudo(empresa, meio, fim, pausa)
+    unicos = {it["guid"]: it for it in itens + a + b}
+    return list(unicos.values()), teto_a or teto_b
+
+
+def busca(empresa: dict, inicio: date, fim: date) -> list[dict]:
+    q = f"{consulta(empresa)} after:{inicio} before:{fim}"
     for tentativa in range(4):
         r = requests.get(URL, params={"q": q, "hl": "pt-BR", "gl": "BR", "ceid": "BR:pt-419"},
                          headers=CABECALHO, timeout=30)
@@ -78,13 +98,19 @@ def menciona(empresa: dict, titulo: str) -> bool:
     return any(re.search(rf"\b{re.escape(n)}\b", titulo) for n in nomes)
 
 
-def coleta(con, empresas: list[dict], ano: int, meses=range(1, 13), pausa: float = 2.0, avisa=print) -> dict:
-    contagem = {"vistos": 0, "novos": 0, "descartados": 0, "falhas": 0}
+def coleta(con, empresas: list[dict], ano: int, meses=range(1, 13), pausa: float = 2.0, avisa=print,
+           dividir: bool = False) -> dict:
+    contagem = {"vistos": 0, "novos": 0, "descartados": 0, "falhas": 0, "consultas_no_teto": 0}
     for e in empresas:
         vistos_titulos: set = set()
         for mes in meses:
             try:
-                itens = busca_mes(e, ano, mes)
+                inicio, fim = limites_do_mes(ano, mes)
+                if dividir:
+                    itens, no_teto = busca_tudo(e, inicio, fim, pausa)
+                else:
+                    itens = busca(e, inicio, fim)
+                    no_teto = len(itens) >= TETO_RSS
             except Exception as erro:
                 contagem["falhas"] += 1
                 avisa(f"  {e['ticker']} {ano}-{mes:02d}: falhou ({erro})")
@@ -109,6 +135,8 @@ def coleta(con, empresas: list[dict], ano: int, meses=range(1, 13), pausa: float
                         con.execute("UPDATE documentos SET publicado_em = ?, data = ? WHERE id = ? AND publicado_em IS NULL",
                                     (doc["publicado_em"], doc["data"], doc["id"]))
             contagem["novos"] += novos
-            avisa(f"  {e['ticker']} {ano}-{mes:02d}: {len(itens)} manchetes, {novos} novas")
+            contagem["consultas_no_teto"] += no_teto
+            avisa(f"  {e['ticker']} {ano}-{mes:02d}: {len(itens)} manchetes, {novos} novas"
+                  + (" (no teto do RSS: há mais do que isso)" if no_teto else ""))
             time.sleep(pausa)
     return contagem

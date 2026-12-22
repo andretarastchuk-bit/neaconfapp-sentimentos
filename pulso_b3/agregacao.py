@@ -23,11 +23,13 @@ FONTES = ("todas", "cvm", "noticia")
 LIMIAR_ENCHIMENTO = 0.6  # família presente em mais de 60% dos documentos merece suspeita
 
 
-def carrega(con, leitor: str):
+def carrega(con, leitor: str, periodo: str):
+    """Os documentos do ano que este leitor leu. O banco guarda outros anos, para o logit."""
     docs = {r["id"]: dict(r) for r in con.execute(
         """SELECT d.id, d.ticker, d.fonte, d.categoria, d.titulo, d.data, d.url, d.veiculo, d.truncado,
                   a.protocolar, a.resumo, a.descartados
-           FROM documentos d JOIN analises a ON a.doc_id = d.id AND a.leitor = ?""", (leitor,))}
+           FROM documentos d JOIN analises a ON a.doc_id = d.id AND a.leitor = ?
+           WHERE substr(d.data, 1, 4) = ?""", (leitor, periodo))}
     for d in docs.values():
         d["vetor"] = {f: 0.0 for f in IDS}
         d["sent"] = []
@@ -85,7 +87,7 @@ def destaques(docs, limite_noticias: int = 40) -> list:
              "diade": d["diade"], "truncado": bool(d["truncado"]), "sent": d["sent"]} for d in escolhidos]
 
 
-def cobertura(con, leitor: str) -> dict:
+def cobertura(con, leitor: str, periodo: str) -> dict:
     saida = {}
     for fonte in ("cvm", "noticia"):
         r = con.execute(
@@ -93,7 +95,7 @@ def cobertura(con, leitor: str) -> dict:
                       SUM(CASE WHEN erro IS NOT NULL THEN 1 ELSE 0 END) falhas,
                       SUM(CASE WHEN EXISTS (SELECT 1 FROM analises a WHERE a.doc_id = d.id AND a.leitor = ?)
                                THEN 1 ELSE 0 END) lidos
-               FROM documentos d WHERE fonte = ?""", (leitor, fonte)).fetchone()
+               FROM documentos d WHERE fonte = ? AND substr(d.data, 1, 4) = ?""", (leitor, fonte, periodo)).fetchone()
         saida[fonte] = {k: r[k] or 0 for k in ("total", "falhas", "lidos")}
     return saida
 
@@ -117,7 +119,7 @@ def vieses(docs) -> dict:
 
 
 def monta(con, leitor: str, empresas: list[dict], periodo: str) -> dict:
-    docs = carrega(con, leitor)
+    docs = carrega(con, leitor, periodo)
     por_ticker = defaultdict(list)
     for d in docs:
         por_ticker[d["ticker"]].append(d)
@@ -146,6 +148,6 @@ def monta(con, leitor: str, empresas: list[dict], periodo: str) -> dict:
         "familias": [{k: f[k] for k in ("id", "nome", "angulo", "clara", "escura", "graus")} for f in FAMILIAS],
         "empresas": saida_empresas,
         "vieses": vieses(docs),
-        "cobertura": cobertura(con, leitor),
+        "cobertura": cobertura(con, leitor, periodo),
         "limiar_enchimento": LIMIAR_ENCHIMENTO,
     }

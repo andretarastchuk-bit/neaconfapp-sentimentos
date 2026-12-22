@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -95,6 +96,20 @@ def abre(caminho: str | Path) -> sqlite3.Connection:
     return con
 
 
+@contextmanager
+def lote(con: sqlite3.Connection):
+    """
+    Uma transação só, mesmo quando um lote chama funções que abrem o seu:
+    quem está por fora é que grava. Milhares de leituras saem em segundos.
+    """
+    if con.in_transaction:
+        yield con
+        return
+    con.execute("BEGIN")
+    with con:
+        yield con
+
+
 def guarda_documento(con: sqlite3.Connection, doc: dict) -> bool:
     """Insere se for novo. Devolve True quando inseriu."""
     cur = con.execute(
@@ -130,7 +145,7 @@ def pendentes(con: sqlite3.Connection, leitor: str, tickers=None, limite=None):
 def guarda_analise(con: sqlite3.Connection, doc_id: str, leitor: str, leitura: dict, bruto) -> None:
     from .plutchik import localiza
 
-    with con:
+    with lote(con):
         con.execute(
             "INSERT OR REPLACE INTO analises VALUES (?, ?, ?, ?, ?, ?, ?)",
             (doc_id, leitor, int(leitura["protocolar"]), leitura.get("resumo", ""),
