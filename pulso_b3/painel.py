@@ -21,6 +21,8 @@ MODELO = r"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Pulso B3</title>
+<meta name="description" content="O sentimento das dez maiores empresas da B3 em documentos da CVM e manchetes, na roda de Plutchik, e o que ele tem a ver com o preço das ações.">
+<link rel="icon" href="data:,">
 <style>
 :root {
   color-scheme: light;
@@ -666,16 +668,20 @@ function eventoGrafico(V, E, largura) {
   return { svg: `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Retorno anormal acumulado, de ${k0} a +${k1} pregões, por tipo de notícia">${svg}</svg>`, x, W, ml, mr, dias, k0, gs };
 }
 
+const MIN_DIAS = 20;
 function evento() {
   const E = D.evento, sec = $("#sec-evento");
   if (!E) { sec.hidden = true; return; }
   sec.hidden = false;
   const V = E.variantes[estado.variante];
-  $("#nota-evento").innerHTML = `Para cada empresa e pregão, a média do saldo de humor do que saiu sobre ela. Dia com saldo de ${sinal(E.limiar)} ou mais é <b>bom</b>, de ${sinal(-E.limiar)} ou menos é <b>ruim</b>. O que se mede é o retorno <b>anormal</b>: o que a ação rendeu além do que o Ibovespa explicaria naquele dia, por um modelo de mercado estimado em ${E.estimacao[0].slice(0, 4)}. Manchete publicada a partir das ${E.corte_hora}h conta para o pregão seguinte.`;
+  $("#nota-evento").innerHTML = `Para cada empresa e pregão, a média do saldo de humor do que saiu sobre ela. Dia com saldo de ${sinal(E.limiar)} ou mais é <b>bom</b>, de ${sinal(-E.limiar)} ou menos é <b>ruim</b>. O que se mede é o retorno <b>anormal</b>: o que a ação rendeu além do que o Ibovespa explicaria naquele dia, por um modelo de mercado estimado em ${E.estimacao[0].slice(0, 4)}. Manchete publicada a partir das ${E.corte_hora}h conta para o pregão seguinte, mas o Google quase nunca informa a hora real: na prática, vale o pregão da data da manchete, e parte delas pode ter saído depois do fechamento.`;
 
+  // com um punhado de dias num dos lados, um episódio só decide a média e o t engana
+  const menor = Math.min(V.grupos.bom.n, V.grupos.ruim.n), poucos = menor < MIN_DIAS;
+  const passa = st => forte(st) && !poucos;
   const J = Object.fromEntries(V.janelas.map(j => [j.id, j]));
   const principal = estado.variante === "cvm" ? J.d1 : J.dia;
-  const diz = st => forte(st) ? "uma diferença que passa do ruído estatístico" : "dentro do ruído: não dá para separar do acaso";
+  const diz = st => poucos ? `mas são só ${menor} dias de notícia ${V.grupos.ruim.n <= V.grupos.bom.n ? "ruim" : "boa"}, e com tão poucos um único episódio decide a média` : forte(st) ? "uma diferença que passa do ruído estatístico" : "dentro do ruído: não dá para separar do acaso";
   let frase, sub;
   if (!V.grupos.bom.n || !V.grupos.ruim.n) {
     frase = "Poucos dias com notícia boa ou ruim nesta fonte para comparar.";
@@ -683,7 +689,7 @@ function evento() {
   } else {
     frase = `${estado.variante === "cvm" ? "No dia e no seguinte" : "No dia"}, a ação rendeu ${pp(principal.bom.m)} além do esperado depois de notícia boa e ${pp(principal.ruim.m)} depois de notícia ruim: ${pp(principal.dif.m)} de diferença, ${diz(principal.dif)}.`;
     const antes = J.antes.dif, semana = J.semana.dif;
-    const acum = `Em uma semana, a diferença acumulada é de ${pp(semana.m)}, ${forte(semana) ? "acima do ruído" : "dentro do ruído"}; em um mês, ${pp(J.mes.dif.m)}, ${forte(J.mes.dif) ? "acima do ruído" : "dentro do ruído"}.`;
+    const acum = poucos ? `As janelas mais longas sofrem do mesmo problema: leia a tabela como descrição, não como teste.` : `Em uma semana, a diferença acumulada é de ${pp(semana.m)}, ${forte(semana) ? "acima do ruído" : "dentro do ruído"}; em um mês, ${pp(J.mes.dif.m)}, ${forte(J.mes.dif) ? "acima do ruído" : "dentro do ruído"}.`;
     // Indício, não teste: o preço dos dias "bons" já vinha subindo antes da notícia.
     const andava = antes.t != null && antes.t >= 1 && (semana.m ?? 0) > 0;
     sub = acum + " " + (andava
@@ -697,7 +703,7 @@ function evento() {
   const celula = st => st.m == null ? `<td class="num">—</td>` : `<td class="num">${pp(st.m)}</td>`;
   const linhas = V.janelas.map(j => `<tr><th>${esc(j.nome)} <span class="eixo-txt">[${j.de > 0 ? "+" + j.de : j.de}, ${j.ate > 0 ? "+" + j.ate : j.ate}]</span></th>
     ${celula(j.bom)}${celula(j.neutro)}${celula(j.ruim)}
-    <td class="num dif ${forte(j.dif) ? "sig" : ""}">${pp(j.dif.m)}${forte(j.dif) ? " *" : ""}</td>
+    <td class="num dif ${passa(j.dif) ? "sig" : ""}">${pp(j.dif.m)}${passa(j.dif) ? " *" : ""}</td>
     <td class="num">${j.dif.ep == null ? "—" : "± " + num(1.96 * j.dif.ep * 100) + "%"}</td>
     <td class="num">${j.dif.t == null ? "—" : num(j.dif.t)}</td></tr>`).join("");
   const tabela = `<div class="ev-tabela"><table class="tabela"><caption class="oculto">Retorno anormal acumulado médio por janela</caption>
@@ -716,7 +722,7 @@ function evento() {
     <p class="serie-legenda">${G.gs.map(g => `<span><i style="background:${EV_COR[g]}"></i>${EV_NOME[g]}</span>`).join("")}<span><i style="background:var(--tinta-suave);opacity:.3;height:10px"></i>faixa de 95%</span></p>
     <div class="ev-grafico">${G.svg}</div>
     ${tabela}
-    <p class="ev-rodape">Retorno anormal acumulado a partir de cinco pregões antes, em pontos percentuais, médio por grupo. * diferença com |t| ≥ 1,96. Erro padrão agrupado por data, porque dez empresas no mesmo dia de mercado ruim não são dez observações independentes. Janelas de uma semana e um mês se sobrepõem entre eventos da mesma empresa: lá o intervalo é otimista. ${E.manchetes_que_narram_preco.toLocaleString("pt-BR")} manchetes com emoção falam do próprio preço (sobe, cai, Ibovespa, %…) e saem da variante limpa.</p>
+    <p class="ev-rodape">Retorno anormal acumulado a partir de cinco pregões antes, em pontos percentuais, médio por grupo. * diferença com |t| ≥ 1,96${poucos ? ", que aqui não marcamos por haver poucos dias" : ""}. Erro padrão agrupado por data, porque dez empresas no mesmo dia de mercado ruim não são dez observações independentes. Janelas de uma semana e um mês se sobrepõem entre eventos da mesma empresa: lá o intervalo é otimista. ${E.manchetes_que_narram_preco.toLocaleString("pt-BR")} manchetes com emoção falam do próprio preço (sobe, cai, Ibovespa, %…) e saem da variante limpa.</p>
     ${caminho}${porEmpresa}`;
 
   $("#evento").querySelectorAll("[data-var]").forEach(b => b.addEventListener("click", () => { estado.variante = b.dataset.var; evento(); }));

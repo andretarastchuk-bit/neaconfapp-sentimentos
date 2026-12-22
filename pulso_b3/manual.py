@@ -11,7 +11,8 @@ Formato da resposta, uma linha por item:
     13 confianca=.55 alegria=.40           termos e intensidades
     14 apreensao=.35 | resumo opcional     texto depois da barra vira o resumo
 
-Item sem linha fica pendente e volta no próximo lote.
+Item sem linha, ou com uma linha sem nenhum termo válido, fica pendente e volta
+no próximo lote.
 """
 
 from __future__ import annotations
@@ -79,6 +80,11 @@ def importa(con, mapa: Path, respostas: str) -> dict:
             dados = {"protocolar": False, "resumo": resumo.strip(), "sentimentos": sents}
         leitura = valida(dados)
         descartados += len(leitura["descartados"])
+        if not leitura["protocolar"] and not leitura["sentimentos"]:
+            # Só erro de digitação chega aqui (rotina se marca com P). Gravar daria
+            # humor zero a um documento que ninguém leu: melhor voltar no próximo lote.
+            ruins.append(bruta)
+            continue
         banco.guarda_analise(con, ids[n - 1], leitor, leitura, bruta.strip())
         feitos += 1
     return {"gravados": feitos, "linhas_invalidas": ruins, "termos_descartados": descartados,

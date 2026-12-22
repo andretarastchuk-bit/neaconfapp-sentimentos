@@ -5,6 +5,8 @@ Pulso B3, pela linha de comando.
     python -m pulso_b3 coletar                  CVM + manchetes de 2025
     python -m pulso_b3 analisar --estimar       quantas chamadas e quanto custa, sem gastar
     python -m pulso_b3 analisar                 lê o que falta (o que já foi lido não paga de novo)
+    python -m pulso_b3 guardar                  grava a leitura do Claude em resultados/, fora do banco
+    python -m pulso_b3 restaurar                refaz o banco a partir de resultados/, sem coletar de novo
     python -m pulso_b3 precos                   cotações ajustadas + Ibovespa (Yahoo)
     python -m pulso_b3 evento                   notícia boa vira alta? (estudo de evento, no terminal)
     python -m pulso_b3 painel                   gera painel.html, um arquivo só
@@ -21,7 +23,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import agregacao, banco, coleta_cvm, coleta_noticias, evento, leitor as leitores, manual, painel, precos
+from . import agregacao, banco, coleta_cvm, coleta_noticias, evento, leitor as leitores, manual, painel, precos, restaura
 
 RAIZ = Path(__file__).resolve().parent.parent
 PADRAO_BANCO = RAIZ / "dados" / "pulso_b3.db"
@@ -58,7 +60,7 @@ def cmd_coletar(a, empresas):
         print("  ", coleta_cvm.coleta(con, empresas, a.ano, Path(a.cache)))
     if "noticias" in fontes:
         print(f"Manchetes de {a.ano}:")
-        print("  ", coleta_noticias.coleta(con, empresas, a.ano))
+        print("  ", coleta_noticias.coleta(con, empresas, a.ano, dividir=a.completo))
 
 
 def _lotes(docs, tamanho_noticias):
@@ -83,7 +85,7 @@ def cmd_analisar(a, empresas):
     if a.estimar:
         # Sem construir o leitor: estimar não pode exigir chave.
         leitor_id = {"claude": f"claude:{a.modelo or 'claude-opus-5-5'}",
-                     "groq": f"groq:{a.modelo or 'openai/gpt-oss-120b'}", "lexico": "lexico:v0"}[a.provedor]
+                     "groq": f"groq:{a.modelo or 'openai/gpt-oss-120b'}", "lexico": leitores.ID_LEXICO}[a.provedor]
         docs = banco.pendentes(con, leitor_id, tickers, a.limite)
         lote = {"claude": leitores.LeitorClaude.lote_noticias, "groq": leitores.LeitorGroq.lote_noticias,
                 "lexico": 10**6}[a.provedor]
@@ -143,6 +145,17 @@ def cmd_precos(a, empresas):
     # --ano 2021 apagava 2025).
     hoje = time.strftime("%Y-%m-%d")
     precos.coleta(con, [e["ticker"] for e in empresas], f"{min(a.ano - 1, 2020)}-01-01", hoje)
+
+
+def cmd_restaurar(a, empresas):
+    print("banco refeito a partir de resultados/:")
+    restaura.restaura(banco.abre(a.banco), Path(a.de))
+    print("agora rode `precos` para baixar as cotações")
+
+
+def cmd_guardar(a, empresas):
+    n = restaura.guarda(banco.abre(a.banco), Path(a.em), a.leitor)
+    print(f"{n} leituras de {a.leitor} gravadas em {a.em}")
 
 
 def cmd_aprender(a, empresas):
@@ -207,6 +220,11 @@ def cmd_painel(a, empresas):
     dados = agregacao.monta(con, leitor_id, empresas, f"{a.ano}")
     dados["evento"] = _estudo(con, a, empresas, leitor_id)
     dados["logit"] = _logit_para_pagina(con, a, empresas)
+    if a.comando == "site":  # o site já publicado tem as duas seções: não troque por um sem elas sem querer
+        faltam = [n for n in ("evento", "logit") if not dados[n]]
+        if faltam and not a.incompleto:
+            sys.exit(f"o site sairia sem: {', '.join(faltam)}. Rode `precos` e `analisar --provedor lexico`, "
+                     "ou passe --incompleto para publicar assim mesmo")
     destino = Path(a.saida)
     destino.parent.mkdir(parents=True, exist_ok=True)
     destino.write_text(painel.gera(dados), encoding="utf-8")
@@ -220,7 +238,7 @@ def _logit_para_pagina(con, a, empresas):
     try:
         return aprende.para_pagina(aprende.todos_pequenos(con, empresas, treino, a.ano))
     except Exception as erro:  # faltam anos, falta o léxico, falta o statsmodels
-        print(f"painel sem o logit ({type(erro).__name__}: {erro})")
+        print(f"AVISO: painel sem o logit ({type(erro).__name__}: {erro})", file=sys.stderr)
         return None
 
 
@@ -248,6 +266,8 @@ def main(argv=None):
     sub.add_parser("empresas")
     c = sub.add_parser("coletar")
     c.add_argument("--fontes", default="cvm,noticias")
+    c.add_argument("--completo", action="store_true",
+                   help="divide o mês quando a busca de manchetes bate no teto de 100 (mais lento, mais manchetes para ler)")
 
     an = sub.add_parser("analisar")
     an.add_argument("--provedor", choices=["claude", "groq", "lexico"], default="claude")
@@ -259,6 +279,12 @@ def main(argv=None):
     an.add_argument("--estimar", action="store_true")
 
     sub.add_parser("precos")
+
+    gu = sub.add_parser("guardar", help="grava a leitura do banco num CSV de resultados/, para `restaurar` refazer")
+    gu.add_argument("--leitor", default=restaura.LEITOR_SESSAO)
+    gu.add_argument("--em", default=str(RAIZ / "resultados"))
+    rs = sub.add_parser("restaurar", help="refaz o banco a partir dos CSVs de resultados/, sem coletar nem pagar")
+    rs.add_argument("--de", default=str(RAIZ / "resultados"))
 
     ex = sub.add_parser("exportar", help="próximo lote para leitura fora da API")
     im = sub.add_parser("importar", help="grava a leitura de um lote exportado")
@@ -289,12 +315,13 @@ def main(argv=None):
     si.add_argument("--leitor", help="padrão: o que mais leu")
     si.add_argument("--limiar", type=float, default=0.15)
     si.add_argument("--corte", type=int, default=17)
+    si.add_argument("--incompleto", action="store_true", help="grava mesmo sem o estudo de evento ou o logit")
     si.add_argument("--pasta", default=str(RAIZ / "site"))
 
     a = p.parse_args(argv)
     empresas = carrega_empresas(Path(a.config), a.com_reservas, a.empresas)
     {"empresas": cmd_empresas, "coletar": cmd_coletar, "analisar": cmd_analisar,
-     "precos": cmd_precos, "exportar": cmd_exportar, "importar": cmd_importar, "evento": cmd_evento, "painel": cmd_painel,
+     "precos": cmd_precos, "restaurar": cmd_restaurar, "guardar": cmd_guardar, "exportar": cmd_exportar, "importar": cmd_importar, "evento": cmd_evento, "painel": cmd_painel,
      "aprender": cmd_aprender, "logit": cmd_logit, "site": cmd_site}[a.comando](a, empresas)
 
 
